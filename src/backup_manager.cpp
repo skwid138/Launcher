@@ -399,9 +399,24 @@ bool restoreLastBackupForApp(const String &appNum) {
     BackupInstallInfo info = loadInstalledFromConfig(appNum);
     if (!hasRestorableBackup(info)) return false;
 
+    // Check every recorded backup and its target before erasing anything, so a missing
+    // file or partition fails the whole restore instead of leaving it half done.
+    for (const BackupPartitionInfo &part : info.partitions) {
+        if (part.lastBackupPath.isEmpty()) continue;
+        const char *label = part.label.c_str();
+        if (!SDM.exists(part.lastBackupPath)) {
+            log_w("restoreLastBackupForApp: backup '%s' is missing", part.lastBackupPath.c_str());
+            return restoreFail(label);
+        }
+        if (!esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, label)) {
+            log_w("restoreLastBackupForApp: partition '%s' not found on device", label);
+            return restoreFail(label);
+        }
+    }
+
     bool ok = true;
     for (const BackupPartitionInfo &part : info.partitions) {
-        if (part.lastBackupPath.isEmpty() || !SDM.exists(part.lastBackupPath)) continue;
+        if (part.lastBackupPath.isEmpty()) continue;
         if (!restorePartitionFromBackup(part.label.c_str(), part.lastBackupPath.c_str())) ok = false;
     }
     return ok;
@@ -424,8 +439,8 @@ bool restorePartitionFromBackup(const char *partitionLabel, const char *backupFi
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, partitionLabel);
     if (!part) {
         inFile.close();
-        log_w("restorePartitionFromBackup: partition '%s' not found on device, skipping", partitionLabel);
-        return true;
+        log_w("restorePartitionFromBackup: partition '%s' not found on device", partitionLabel);
+        return restoreFail(partitionLabel);
     }
 
     const bool truncated = fileSize > part->size;
