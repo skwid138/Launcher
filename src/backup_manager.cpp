@@ -42,23 +42,60 @@ String generateAppNum(const String &sdFilepath) {
     return String(buf);
 }
 
-static bool readBackupDoc(JsonDocument &doc) {
-    if (!setupSdCard()) return false;
-    File f = SDM.open(BACKUP_DATA_PATH, FILE_READ);
-    if (!f) return true; // file not yet created — doc stays empty/null, that's OK
+// backupData.json is replaced, never rewritten in place: the new index is written to
+// ".new", the current one is renamed to ".old", then ".new" takes the index's name. A
+// power cut at any point leaves a complete copy, which readBackupDoc() falls back to.
+#define BACKUP_DATA_NEW BACKUP_DATA_PATH ".new"
+#define BACKUP_DATA_OLD BACKUP_DATA_PATH ".old"
+
+static bool parseBackupFile(const char *path, JsonDocument &doc) {
+    File f = SDM.open(path, FILE_READ);
+    if (!f) return false;
     DeserializationError err = deserializeJson(doc, f);
     f.close();
-    return err == DeserializationError::Ok || err == DeserializationError::EmptyInput;
+    return err == DeserializationError::Ok;
+}
+
+static bool readBackupDoc(JsonDocument &doc) {
+    if (!setupSdCard()) return false;
+    // Newest complete copy first: the index, a ".new" whose rename was cut off, ".old".
+    for (const char *path : {BACKUP_DATA_PATH, BACKUP_DATA_NEW, BACKUP_DATA_OLD}) {
+        if (parseBackupFile(path, doc)) return true;
+    }
+    doc.clear();
+    // No index yet, or an empty one, just means nothing is registered.
+    File f = SDM.open(BACKUP_DATA_PATH, FILE_READ);
+    if (!f) return true;
+    const bool empty = f.size() == 0;
+    f.close();
+    if (!empty) log_w("readBackupDoc: %s is unreadable and has no usable copy", BACKUP_DATA_PATH);
+    return empty;
 }
 
 static bool writeBackupDoc(const JsonDocument &doc) {
     if (!setupSdCard()) return false;
     SDM.mkdir("/bkp");
-    File f = SDM.open(BACKUP_DATA_PATH, FILE_WRITE);
+    // A complete ".new" without an index is the newest copy (its rename was cut off):
+    // make it the index before ".new" is overwritten below.
+    JsonDocument pending;
+    if (!SDM.exists(BACKUP_DATA_PATH) && parseBackupFile(BACKUP_DATA_NEW, pending)) {
+        SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH);
+    }
+
+    File f = SDM.open(BACKUP_DATA_NEW, FILE_WRITE);
     if (!f) return false;
-    serializeJson(doc, f);
+    const size_t expected = measureJson(doc);
+    const size_t written = serializeJson(doc, f);
     f.close();
-    return true;
+    if (written != expected) {
+        log_w("writeBackupDoc: wrote %u of %u bytes", (unsigned)written, (unsigned)expected);
+        SDM.remove(BACKUP_DATA_NEW);
+        return false;
+    }
+
+    if (SDM.exists(BACKUP_DATA_OLD)) SDM.remove(BACKUP_DATA_OLD);
+    if (SDM.exists(BACKUP_DATA_PATH) && !SDM.rename(BACKUP_DATA_PATH, BACKUP_DATA_OLD)) return false;
+    return SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH);
 }
 
 static JsonObject findInstalledEntry(JsonDocument &doc, const String &appNum) {
