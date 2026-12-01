@@ -1,0 +1,342 @@
+// Host regression tests for Launcher's src/backup_manager.cpp (compiled unmodified from
+// the tree under test against the fakes in fakes/). See README.md.
+#include "SD.h"
+#include "backup_manager.h"
+#include "display.h"
+#include "esp_flash.h"
+#include "partition_table_model.h"
+#include <ArduinoJson.h>
+#include <cstdarg>
+#include <functional>
+
+long g_stepBudget = -1;
+long g_freeBytes = -1;
+FakeCard g_card;
+SDFS SD;
+int prog_handler = 0;
+std::vector<std::string> g_errors;
+
+static std::vector<uint8_t> g_flash(0x100000, 0xFF);
+static std::vector<esp_partition_t> g_parts;
+
+void displayRedStripe(const String &) {}
+void displayMsg(String, bool) {}
+void displayError(String t, bool) { g_errors.push_back(t.str()); }
+void progressHandler(size_t, size_t) {}
+void launcherConsolePrintf(const char *, ...) {}
+bool setupSdCard() { return true; }
+bool launcherPatchReducedLittlefsSuperblocks(uint32_t, uint32_t, String *, bool *) { return true; }
+bool launcherPartitionReadCurrentUnchecked(LauncherPartitionTable &t, String *) {
+    t.entries.clear();
+    for (auto &p : g_parts) {
+        LauncherPartitionEntry e;
+        e.offset = p.address;
+        e.size = p.size;
+        std::strncpy(e.label, p.label, 16);
+        t.entries.push_back(e);
+    }
+    return true;
+}
+const LauncherPartitionEntry *launcherPartitionFindByLabel(const LauncherPartitionTable &t, const char *l) {
+    for (auto &e : t.entries)
+        if (std::strcmp(e.label, l) == 0) return &e;
+    return nullptr;
+}
+const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char *l) {
+    for (auto &p : g_parts)
+        if (std::strcmp(p.label, l) == 0) return &p;
+    return nullptr;
+}
+esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t off, size_t n) {
+    std::fill(g_flash.begin() + p->address + off, g_flash.begin() + p->address + off + n, 0xFF);
+    return ESP_OK;
+}
+esp_err_t esp_partition_write(const esp_partition_t *p, size_t off, const void *src, size_t n) {
+    std::memcpy(g_flash.data() + p->address + off, src, n);
+    return ESP_OK;
+}
+esp_err_t esp_flash_read(void *, void *buf, uint32_t a, uint32_t n) {
+    std::memcpy(buf, g_flash.data() + a, n);
+    return ESP_OK;
+}
+esp_err_t esp_flash_write(void *, const void *buf, uint32_t a, uint32_t n) {
+    std::memcpy(g_flash.data() + a, buf, n);
+    return ESP_OK;
+}
+esp_err_t esp_flash_erase_region(void *, uint32_t a, uint32_t n) {
+    std::fill(g_flash.begin() + a, g_flash.begin() + a + n, 0xFF);
+    return ESP_OK;
+}
+
+// ---------------------------------------------------------------------------------------
+static int g_failures = 0;
+#define CHECK(cond)                                                                            \
+    do {                                                                                       \
+        if (!(cond)) {                                                                         \
+            std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);             \
+            g_failures++;                                                                      \
+            return;                                                                            \
+        }                                                                                      \
+    } while (0)
+
+static const uint32_t kSize = 0x2000;
+static void addPart(const char *label, uint32_t addr) {
+    esp_partition_t p{};
+    p.address = addr;
+    p.size = kSize;
+    std::strncpy(p.label, label, 16);
+    g_parts.push_back(p);
+}
+static void putFile(const std::string &path, size_t n, uint8_t v) {
+    g_card.files[path] = std::vector<uint8_t>(n, v);
+}
+static bool regionIs(uint32_t addr, uint8_t v) {
+    for (uint32_t i = 0; i < kSize; i++)
+        if (g_flash[addr + i] != v) return false;
+    return true;
+}
+
+// Two partitions of app "aaaa0001"; p1 at 0x10000, p2 at 0x20000, both holding 0x55.
+static void seedRestoreFixture(bool p1Backup, bool p2Backup, bool p2File, bool p2Part) {
+    g_card = FakeCard{};
+    g_card.dirs.insert("/bkp");
+    g_card.dirs.insert("/bkp/aaaa0001-app");
+    g_parts.clear();
+    addPart("p1", 0x10000);
+    if (p2Part) addPart("p2", 0x20000);
+    std::fill(g_flash.begin(), g_flash.end(), 0x55);
+    g_errors.clear();
+    BackupInstallInfo info;
+    info.appNum = "aaaa0001";
+    info.sdFilepath = "/fw/app.bin";
+    info.appName = "app";
+    info.partitions.push_back({"SPIFFS", "p1", p1Backup ? "/bkp/aaaa0001-app/SPIFFS.p1.0.bin" : ""});
+    info.partitions.push_back({"SPIFFS", "p2", p2Backup ? "/bkp/aaaa0001-app/SPIFFS.p2.0.bin" : ""});
+    if (!saveInstalledToConfig(info)) std::abort();
+    if (p1Backup) putFile("/bkp/aaaa0001-app/SPIFFS.p1.0.bin", kSize, 0x11);
+    if (p2Backup && p2File) putFile("/bkp/aaaa0001-app/SPIFFS.p2.0.bin", kSize, 0x22);
+}
+
+static void test_restore_partition_missing_target_fails() {
+    seedRestoreFixture(true, true, true, false);
+    CHECK(!restorePartitionFromBackup("p2", "/bkp/aaaa0001-app/SPIFFS.p2.0.bin"));
+}
+
+static void test_restore_last_missing_file_fails_before_writing() {
+    seedRestoreFixture(true, true, false, true);
+    CHECK(!restoreLastBackupForApp("aaaa0001"));
+    CHECK(regionIs(0x10000, 0x55)); // nothing erased or written
+    CHECK(regionIs(0x20000, 0x55));
+}
+
+static void test_restore_last_missing_partition_fails_before_writing() {
+    seedRestoreFixture(true, true, true, false);
+    CHECK(!restoreLastBackupForApp("aaaa0001"));
+    CHECK(regionIs(0x10000, 0x55));
+}
+
+static void test_restore_last_happy_path() {
+    seedRestoreFixture(true, true, true, true);
+    CHECK(restoreLastBackupForApp("aaaa0001"));
+    CHECK(regionIs(0x10000, 0x11));
+    CHECK(regionIs(0x20000, 0x22));
+}
+
+static void test_restore_last_skips_partition_never_backed_up() {
+    seedRestoreFixture(true, false, false, true);
+    CHECK(restoreLastBackupForApp("aaaa0001"));
+    CHECK(regionIs(0x10000, 0x11));
+    CHECK(regionIs(0x20000, 0x55));
+}
+
+// ---------------------------------------------------------------------------------------
+// Backup index (/bkp/backupData.json) under power loss.
+static const char *kOld1 = "/bkp/aaaa0001-app/SPIFFS.p1.0.bin";
+static const char *kOld2 = "/bkp/aaaa0001-app/SPIFFS.p2.0.bin";
+static const char *kNew1 = "/bkp/aaaa0001-app/SPIFFS.p1.1.bin";
+static const char *kNew2 = "/bkp/aaaa0001-app/SPIFFS.p2.1.bin";
+
+static FakeCard seedIndex() {
+    g_card = FakeCard{};
+    g_card.dirs.insert("/bkp");
+    BackupInstallInfo a{"aaaa0001", "/fw/app.bin", "app", {{"SPIFFS", "p1", kOld1}, {"SPIFFS", "p2", kOld2}}};
+    BackupInstallInfo b{"bbbb0002", "/fw/other.bin", "other", {{"FAT", "vfs", "/bkp/bbbb0002-other/FAT.vfs.0.bin"}}};
+    if (!saveInstalledToConfig(a) || !saveInstalledToConfig(b)) std::abort();
+    return g_card;
+}
+
+// Runs op with a step budget; returns true if it ran to completion.
+static bool runWithBudget(long budget, const std::function<void()> &op) {
+    g_stepBudget = budget;
+    bool done = true;
+    try {
+        op();
+    } catch (const PowerLoss &) { done = false; }
+    g_stepBudget = -1;
+    return done;
+}
+
+static long stepsFor(const std::function<void()> &op) {
+    FakeCard saved = g_card;
+    long budget = 0;
+    while (!runWithBudget(budget, op)) {
+        g_card = saved;
+        budget++;
+    }
+    g_card = saved;
+    return budget;
+}
+
+static String pathOf(const BackupInstallInfo &info, const char *label) {
+    for (auto &p : info.partitions)
+        if (p.label == label) return p.lastBackupPath;
+    return "<absent>";
+}
+
+static void test_index_survives_power_loss_at_every_step() {
+    FakeCard seed = seedIndex();
+    auto update = []() { updateInstalledBackupPath("aaaa0001", "p1", kNew1); };
+    long total = stepsFor(update);
+    for (long k = 0; k <= total; k++) {
+        g_card = seed;
+        bool done = runWithBudget(k, update);
+        BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+        BackupInstallInfo b = loadInstalledFromConfig("bbbb0002");
+        if (a.appNum != "aaaa0001" || b.appNum != "bbbb0002") {
+            std::fprintf(stderr, "  power loss after %ld of %ld steps lost the index\n", k, total);
+        }
+        CHECK(a.appNum == "aaaa0001");
+        CHECK(b.appNum == "bbbb0002");
+        String p1 = pathOf(a, "p1");
+        CHECK(p1 == kOld1 || p1 == kNew1);
+        CHECK(pathOf(a, "p2") == kOld2);
+        if (done) CHECK(p1 == kNew1);
+    }
+}
+
+// A second interrupted update must never lose what recovery after the first one showed.
+static void test_index_survives_two_power_losses() {
+    FakeCard seed = seedIndex();
+    auto update1 = []() { updateInstalledBackupPath("aaaa0001", "p1", kNew1); };
+    auto update2 = []() { updateInstalledBackupPath("aaaa0001", "p2", kNew2); };
+    long total1 = stepsFor(update1);
+    for (long k1 = 0; k1 <= total1; k1++) {
+        g_card = seed;
+        runWithBudget(k1, update1);
+        String seen1 = pathOf(loadInstalledFromConfig("aaaa0001"), "p1");
+        FakeCard afterFirst = g_card;
+        long total2 = stepsFor(update2);
+        for (long k2 = 0; k2 <= total2; k2++) {
+            g_card = afterFirst;
+            bool done = runWithBudget(k2, update2);
+            BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+            CHECK(a.appNum == "aaaa0001");
+            CHECK(loadInstalledFromConfig("bbbb0002").appNum == "bbbb0002");
+            if (pathOf(a, "p1") != seen1) {
+                std::fprintf(stderr, "  k1=%ld k2=%ld: p1 regressed from %s to %s\n", k1, k2, seen1.c_str(),
+                             pathOf(a, "p1").c_str());
+            }
+            CHECK(pathOf(a, "p1") == seen1);
+            String p2 = pathOf(a, "p2");
+            CHECK(p2 == kOld2 || p2 == kNew2);
+            if (done) CHECK(p2 == kNew2);
+        }
+    }
+}
+
+// A full card must fail the update and keep the previous index.
+static void test_index_full_card_fails_and_keeps_index() {
+    seedIndex();
+    g_freeBytes = 40;
+    bool ok = updateInstalledBackupPath("aaaa0001", "p1", kNew1);
+    g_freeBytes = -1;
+    CHECK(!ok);
+    BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+    CHECK(a.appNum == "aaaa0001");
+    CHECK(pathOf(a, "p1") == kOld1);
+}
+
+// The very first index write interrupted, then the next one too: the index must stay
+// usable (a later complete write succeeds and is readable).
+static void test_first_index_write_interrupted_twice() {
+    BackupInstallInfo a{"aaaa0001", "/fw/app.bin", "app", {{"SPIFFS", "p1", kOld1}}};
+    BackupInstallInfo b{"bbbb0002", "/fw/other.bin", "other", {{"FAT", "vfs", ""}}};
+    BackupInstallInfo c{"cccc0003", "/fw/third.bin", "third", {{"SPIFFS", "spiffs", ""}}};
+    g_card = FakeCard{};
+    g_card.dirs.insert("/bkp");
+    FakeCard empty = g_card;
+    auto save1 = [&]() { saveInstalledToConfig(a); };
+    auto save2 = [&]() { saveInstalledToConfig(b); };
+    long total1 = stepsFor(save1);
+    for (long k1 = 0; k1 <= total1; k1++) {
+        g_card = empty;
+        runWithBudget(k1, save1);
+        FakeCard afterFirst = g_card;
+        long total2 = stepsFor(save2);
+        for (long k2 = 0; k2 <= total2; k2++) {
+            g_card = afterFirst;
+            runWithBudget(k2, save2);
+            bool saved = saveInstalledToConfig(c);
+            if (!saved) std::fprintf(stderr, "  k1=%ld k2=%ld: index unusable afterwards\n", k1, k2);
+            CHECK(saved);
+            CHECK(loadInstalledFromConfig("cccc0003").appNum == "cccc0003");
+        }
+    }
+}
+
+// Damage to the index itself (outside the power-cut model, e.g. a bad sector or a FAT entry
+// left at zero length): the previous copy kept as ".old" is used.
+static void corruptIndexThenLoad(const std::string &contents) {
+    seedIndex();
+    CHECK(updateInstalledBackupPath("aaaa0001", "p1", kNew1));
+    g_card.files["/bkp/backupData.json"] = std::vector<uint8_t>(contents.begin(), contents.end());
+    BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+    CHECK(a.appNum == "aaaa0001");
+    CHECK(pathOf(a, "p1") == kOld1);
+}
+static void test_corrupt_index_falls_back_to_previous_copy() { corruptIndexThenLoad("{\"Installed\":[{\"app"); }
+static void test_empty_index_falls_back_to_previous_copy() { corruptIndexThenLoad(""); }
+
+// Unchanged upstream behaviour, pinned: an unreadable index with no copy is reported, not
+// silently replaced by a new one (which would drop every registered backup).
+static void test_unreadable_index_without_copies_is_reported() {
+    g_card = FakeCard{};
+    g_card.dirs.insert("/bkp");
+    std::string junk = "{\"Installed\":[{\"app";
+    g_card.files["/bkp/backupData.json"] = std::vector<uint8_t>(junk.begin(), junk.end());
+    BackupInstallInfo c{"cccc0003", "/fw/third.bin", "third", {{"SPIFFS", "spiffs", ""}}};
+    CHECK(!saveInstalledToConfig(c));
+    const std::vector<uint8_t> &now = g_card.files["/bkp/backupData.json"];
+    CHECK(std::string(now.begin(), now.end()) == junk);
+}
+
+int main() {
+    struct {
+        const char *name;
+        void (*fn)();
+    } tests[] = {
+        {"restore_partition_missing_target_fails", test_restore_partition_missing_target_fails},
+        {"restore_last_missing_file_fails_before_writing", test_restore_last_missing_file_fails_before_writing},
+        {"restore_last_missing_partition_fails_before_writing",
+         test_restore_last_missing_partition_fails_before_writing},
+        {"restore_last_happy_path", test_restore_last_happy_path},
+        {"restore_last_skips_partition_never_backed_up", test_restore_last_skips_partition_never_backed_up},
+        {"index_survives_power_loss_at_every_step", test_index_survives_power_loss_at_every_step},
+        {"index_survives_two_power_losses", test_index_survives_two_power_losses},
+        {"index_full_card_fails_and_keeps_index", test_index_full_card_fails_and_keeps_index},
+        {"first_index_write_interrupted_twice", test_first_index_write_interrupted_twice},
+        {"corrupt_index_falls_back_to_previous_copy", test_corrupt_index_falls_back_to_previous_copy},
+        {"empty_index_falls_back_to_previous_copy", test_empty_index_falls_back_to_previous_copy},
+        {"unreadable_index_without_copies_is_reported", test_unreadable_index_without_copies_is_reported},
+    };
+    int failedTests = 0;
+    for (auto &t : tests) {
+        int before = g_failures;
+        t.fn();
+        bool ok = g_failures == before;
+        if (!ok) failedTests++;
+        std::printf("%s %s\n", ok ? "ok  " : "FAIL", t.name);
+    }
+    std::printf("%d of %zu tests failed\n", failedTests, sizeof(tests) / sizeof(tests[0]));
+    return failedTests ? 1 : 0;
+}
