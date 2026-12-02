@@ -43,8 +43,11 @@ String generateAppNum(const String &sdFilepath) {
 }
 
 // backupData.json is replaced, never rewritten in place: the new index is written to
-// ".new", the current one is renamed to ".old", then ".new" takes the index's name. A
-// power cut at any point leaves a complete copy, which readBackupDoc() falls back to.
+// ".new" and read back, the current one is renamed to ".old", then ".new" takes the
+// index's name. readBackupDoc() falls back to ".new", then ".old", so a failed or cut-off
+// write or rename leaves a readable copy. This is ordinary error handling, not a FAT
+// durability guarantee: a rename or write cut off inside the filesystem itself can still
+// damage the directory.
 #define BACKUP_DATA_NEW BACKUP_DATA_PATH ".new"
 #define BACKUP_DATA_OLD BACKUP_DATA_PATH ".old"
 
@@ -72,14 +75,28 @@ static bool readBackupDoc(JsonDocument &doc) {
     return empty;
 }
 
+// Make ".new" (already read back) the index, keeping the current index as ".old".
+static bool commitNewBackupDoc() {
+    if (SDM.exists(BACKUP_DATA_OLD) && !SDM.remove(BACKUP_DATA_OLD)) return false;
+    if (SDM.exists(BACKUP_DATA_PATH) && !SDM.rename(BACKUP_DATA_PATH, BACKUP_DATA_OLD)) return false;
+    if (!SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH)) {
+        log_w("writeBackupDoc: could not rename %s; it stays the newest copy", BACKUP_DATA_NEW);
+        return false;
+    }
+    return true;
+}
+
 static bool writeBackupDoc(const JsonDocument &doc) {
     if (!setupSdCard()) return false;
     SDM.mkdir("/bkp");
-    // A complete ".new" without an index is the newest copy (its rename was cut off):
-    // make it the index before ".new" is overwritten below.
-    JsonDocument pending;
-    if (!SDM.exists(BACKUP_DATA_PATH) && parseBackupFile(BACKUP_DATA_NEW, pending)) {
-        SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH);
+    // ".new" is overwritten below. If it is the copy readBackupDoc() uses (the index is
+    // missing or unreadable, e.g. after a failed or cut-off rename), it becomes the index
+    // first; if that fails, stop rather than overwrite the newest copy.
+    {
+        JsonDocument current;
+        if (!parseBackupFile(BACKUP_DATA_PATH, current) && parseBackupFile(BACKUP_DATA_NEW, current) &&
+            !commitNewBackupDoc())
+            return false;
     }
 
     File f = SDM.open(BACKUP_DATA_NEW, FILE_WRITE);
@@ -87,15 +104,19 @@ static bool writeBackupDoc(const JsonDocument &doc) {
     const size_t expected = measureJson(doc);
     const size_t written = serializeJson(doc, f);
     f.close();
-    if (written != expected) {
-        log_w("writeBackupDoc: wrote %u of %u bytes", (unsigned)written, (unsigned)expected);
+    // Read the copy back before anything is replaced: close() cannot report a failed flush.
+    JsonDocument check;
+    if (written != expected || !parseBackupFile(BACKUP_DATA_NEW, check)) {
+        log_w(
+            "writeBackupDoc: wrote %u of %u bytes, read back %s",
+            (unsigned)written,
+            (unsigned)expected,
+            written == expected ? "failed" : "skipped"
+        );
         SDM.remove(BACKUP_DATA_NEW);
         return false;
     }
-
-    if (SDM.exists(BACKUP_DATA_OLD)) SDM.remove(BACKUP_DATA_OLD);
-    if (SDM.exists(BACKUP_DATA_PATH) && !SDM.rename(BACKUP_DATA_PATH, BACKUP_DATA_OLD)) return false;
-    return SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH);
+    return commitNewBackupDoc();
 }
 
 static JsonObject findInstalledEntry(JsonDocument &doc, const String &appNum) {
