@@ -1,11 +1,16 @@
 // Host fake SD card: an in-memory FAT-like filesystem with power-loss injection.
 // Every mutating step (truncating open, each written byte, rename, remove, mkdir) spends
 // one unit of g_stepBudget; when it reaches zero the "power" fails (PowerLoss is thrown).
+// Two error injections model SD errors that are not power cuts: g_renameFails makes a
+// rename return false and change nothing; g_dropWrites makes file writes report success
+// but store nothing (a write the card acknowledged and lost; Arduino's void
+// File::close() cannot report a failed flush).
 // Assumptions (a deliberate simplification, not a FAT durability claim): written bytes
 // persist in order, a truncating open empties the file at once, rename is atomic and
 // fails when the destination exists.
 #pragma once
 #include "Arduino.h"
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -17,6 +22,11 @@
 struct PowerLoss {};
 extern long g_stepBudget; // < 0: unlimited
 extern long g_freeBytes;  // < 0: unlimited; at 0, file writes return 0 (card full)
+extern bool g_dropWrites; // file writes report success but store nothing
+// < 0: every written byte is a step. N >= 0: only the first N bytes after each open are, so
+// a cut can leave a file empty, partial or complete, without one cut point per byte.
+extern long g_byteStepLimit;
+extern std::function<bool(const std::string &from, const std::string &to)> g_renameFails;
 inline void spendStep() {
     if (g_stepBudget < 0) return;
     if (g_stepBudget == 0) throw PowerLoss{};
@@ -58,9 +68,10 @@ public:
     size_t write(uint8_t c) override {
         if (!writing_) return 0;
         if (g_freeBytes == 0) return 0;
-        spendStep();
+        if (g_byteStepLimit < 0 || written_ < (size_t)g_byteStepLimit) spendStep();
+        written_++;
         if (g_freeBytes > 0) g_freeBytes--;
-        g_card.files[path_].push_back(c);
+        if (!g_dropWrites) g_card.files[path_].push_back(c);
         return 1;
     }
     size_t write(const uint8_t *buf, size_t len) override { return Print::write(buf, len); }
@@ -77,7 +88,7 @@ public:
 private:
     std::string path_;
     bool writing_ = false, isDir_ = false, ok_ = false;
-    size_t pos_ = 0, next_ = 0;
+    size_t pos_ = 0, next_ = 0, written_ = 0;
     std::vector<std::string> children_;
 };
 
@@ -111,6 +122,7 @@ public:
     }
     bool rename(const String &from, const String &to) {
         if (!g_card.files.count(from.str()) || exists(to)) return false;
+        if (g_renameFails && g_renameFails(from.str(), to.str())) return false;
         spendStep();
         g_card.files[to.str()] = g_card.files[from.str()];
         g_card.files.erase(from.str());
