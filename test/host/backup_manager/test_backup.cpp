@@ -6,11 +6,15 @@
 #include "esp_flash.h"
 #include "partition_table_model.h"
 #include <ArduinoJson.h>
+#include <chrono>
 #include <cstdarg>
 #include <functional>
 
 long g_stepBudget = -1;
 long g_freeBytes = -1;
+bool g_dropWrites = false;
+long g_byteStepLimit = -1;
+std::function<bool(const std::string &, const std::string &)> g_renameFails;
 FakeCard g_card;
 SDFS SD;
 int prog_handler = 0;
@@ -214,22 +218,61 @@ static void test_index_survives_power_loss_at_every_step() {
     }
 }
 
-// A second interrupted update must never lose what recovery after the first one showed.
-static void test_index_survives_two_power_losses() {
-    FakeCard seed = seedIndex();
+using RenamePredicate = std::function<bool(const std::string &, const std::string &)>;
+
+// Makes renames matching the predicate fail (an SD error, not a power cut) while in scope.
+struct RenameFailure {
+    explicit RenameFailure(RenamePredicate fails) { g_renameFails = std::move(fails); }
+    ~RenameFailure() { g_renameFails = nullptr; }
+};
+
+static const std::string kIndex = "/bkp/backupData.json";
+static const std::string kIndexNew = kIndex + ".new";
+static const std::string kIndexOld = kIndex + ".old";
+static const char *kJunk = "{\"Installed\":[{\"app";
+
+static bool renamesToIndex(const std::string &, const std::string &to) { return to == kIndex; }
+
+// Limits cut points inside each file write to the first two bytes while in scope. A strict
+// prefix of a JSON document never parses, so later cut points only repeat the "partial"
+// state and would make the nested searches below quadratic in the index size.
+struct CoarseWrites {
+    CoarseWrites() { g_byteStepLimit = 2; }
+    ~CoarseWrites() { g_byteStepLimit = -1; }
+};
+
+// From `seed`: update p1, interrupted after k1 steps (renames matching fails1 failing), then
+// update p2, interrupted after k2 steps (fails2), for every k1 and k2. The index must stay
+// readable, and the second attempt must never lose what the index showed after the first.
+static void checkTwoUpdatesAtEveryStep(
+    const FakeCard &seed, RenamePredicate fails1 = nullptr, RenamePredicate fails2 = nullptr
+) {
+    CoarseWrites coarse;
+    bool ok2 = false;
     auto update1 = []() { updateInstalledBackupPath("aaaa0001", "p1", kNew1); };
-    auto update2 = []() { updateInstalledBackupPath("aaaa0001", "p2", kNew2); };
-    long total1 = stepsFor(update1);
+    auto update2 = [&ok2]() { ok2 = updateInstalledBackupPath("aaaa0001", "p2", kNew2); };
+    g_card = seed;
+    long total1;
+    {
+        RenameFailure f(fails1);
+        total1 = stepsFor(update1);
+    }
     for (long k1 = 0; k1 <= total1; k1++) {
         g_card = seed;
-        runWithBudget(k1, update1);
+        {
+            RenameFailure f(fails1);
+            runWithBudget(k1, update1);
+        }
         String seen1 = pathOf(loadInstalledFromConfig("aaaa0001"), "p1");
         FakeCard afterFirst = g_card;
+        RenameFailure f(fails2);
         long total2 = stepsFor(update2);
         for (long k2 = 0; k2 <= total2; k2++) {
             g_card = afterFirst;
+            ok2 = false;
             bool done = runWithBudget(k2, update2);
             BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+            if (a.appNum != "aaaa0001") std::fprintf(stderr, "  k1=%ld k2=%ld: index lost\n", k1, k2);
             CHECK(a.appNum == "aaaa0001");
             CHECK(loadInstalledFromConfig("bbbb0002").appNum == "bbbb0002");
             if (pathOf(a, "p1") != seen1) {
@@ -239,9 +282,95 @@ static void test_index_survives_two_power_losses() {
             CHECK(pathOf(a, "p1") == seen1);
             String p2 = pathOf(a, "p2");
             CHECK(p2 == kOld2 || p2 == kNew2);
-            if (done) CHECK(p2 == kNew2);
+            if (done && ok2) CHECK(p2 == kNew2);
+            if (done && !fails2) CHECK(ok2);
         }
     }
+}
+
+// A second interrupted update must never lose what recovery after the first one showed.
+static void test_index_survives_two_power_losses() { checkTwoUpdatesAtEveryStep(seedIndex()); }
+
+// The seeded index (apps aaaa0001 and bbbb0002) kept only at `validAt`, with `primary` (if
+// given) as the contents of the index file itself, e.g. junk.
+static FakeCard seedIndexOnlyAt(const std::string &validAt, const char *primary = nullptr) {
+    seedIndex();
+    std::vector<uint8_t> valid = g_card.files[kIndex];
+    for (const std::string &p : {kIndex, kIndexNew, kIndexOld}) g_card.files.erase(p);
+    g_card.files[validAt] = valid;
+    if (primary) g_card.files[kIndex] = std::vector<uint8_t>(primary, primary + std::strlen(primary));
+    return g_card;
+}
+
+// ".new" alone (a first write cut before its rename): recovery, then later updates.
+static void test_only_new_copy_survives_later_updates() {
+    checkTwoUpdatesAtEveryStep(seedIndexOnlyAt(kIndexNew));
+}
+
+// ".new" alone and it cannot be renamed into place: it must not be overwritten.
+static void test_only_new_copy_kept_when_its_rename_fails() {
+    FakeCard seed = seedIndexOnlyAt(kIndexNew);
+    checkTwoUpdatesAtEveryStep(seed, renamesToIndex, renamesToIndex);
+    g_card = seed;
+    {
+        RenameFailure f(renamesToIndex);
+        CHECK(!updateInstalledBackupPath("aaaa0001", "p1", kNew1));
+    }
+    CHECK(g_card.files[kIndexNew] == seed.files.at(kIndexNew)); // untouched
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+    CHECK(updateInstalledBackupPath("aaaa0001", "p1", kNew1)); // works once renames do
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kNew1);
+}
+
+// An unreadable index whose valid copy is ".new" (outside the power-cut model, e.g. a bad
+// sector): the copy must survive updates, with or without working renames.
+static void test_corrupt_index_with_new_copy_survives_updates() {
+    FakeCard seed = seedIndexOnlyAt(kIndexNew, kJunk);
+    checkTwoUpdatesAtEveryStep(seed);
+    checkTwoUpdatesAtEveryStep(seed, renamesToIndex, renamesToIndex);
+    checkTwoUpdatesAtEveryStep(seed, renamesToIndex, nullptr);
+}
+
+// Same with the valid copy in ".old".
+static void test_corrupt_index_with_old_copy_survives_updates() {
+    FakeCard seed = seedIndexOnlyAt(kIndexOld, kJunk);
+    checkTwoUpdatesAtEveryStep(seed);
+    checkTwoUpdatesAtEveryStep(seed, renamesToIndex, renamesToIndex);
+}
+
+// The final rename fails (".new" stays the newest copy); later updates, failing or not,
+// must not lose what the index then showed.
+static void test_failed_final_rename_then_updates() {
+    checkTwoUpdatesAtEveryStep(seedIndex(), renamesToIndex, renamesToIndex);
+    checkTwoUpdatesAtEveryStep(seedIndex(), renamesToIndex, nullptr);
+}
+
+// Renaming the index to ".old" fails: the update fails and the index is unchanged.
+static void test_failed_backup_rename_keeps_index() {
+    FakeCard seed = seedIndex();
+    auto toOld = [](const std::string &, const std::string &to) { return to == kIndexOld; };
+    checkTwoUpdatesAtEveryStep(seed, toOld, toOld);
+    g_card = seed;
+    {
+        RenameFailure f(toOld);
+        CHECK(!updateInstalledBackupPath("aaaa0001", "p1", kNew1));
+    }
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+}
+
+// The card acknowledges the new copy but keeps nothing: the update must fail, not replace
+// the index with an empty file and drop the previous copy.
+static void test_lost_write_fails_and_keeps_index() {
+    FakeCard seed = seedIndex();
+    g_dropWrites = true;
+    bool ok = updateInstalledBackupPath("aaaa0001", "p1", kNew1);
+    g_dropWrites = false;
+    CHECK(!ok);
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+    CHECK(updateInstalledBackupPath("aaaa0001", "p1", kNew1));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kNew1);
 }
 
 // A full card must fail the update and keep the previous index.
@@ -265,6 +394,7 @@ static void test_first_index_write_interrupted_twice() {
     g_card = FakeCard{};
     g_card.dirs.insert("/bkp");
     FakeCard empty = g_card;
+    CoarseWrites coarse;
     auto save1 = [&]() { saveInstalledToConfig(a); };
     auto save2 = [&]() { saveInstalledToConfig(b); };
     long total1 = stepsFor(save1);
@@ -328,14 +458,23 @@ int main() {
         {"corrupt_index_falls_back_to_previous_copy", test_corrupt_index_falls_back_to_previous_copy},
         {"empty_index_falls_back_to_previous_copy", test_empty_index_falls_back_to_previous_copy},
         {"unreadable_index_without_copies_is_reported", test_unreadable_index_without_copies_is_reported},
+        {"only_new_copy_survives_later_updates", test_only_new_copy_survives_later_updates},
+        {"only_new_copy_kept_when_its_rename_fails", test_only_new_copy_kept_when_its_rename_fails},
+        {"corrupt_index_with_new_copy_survives_updates", test_corrupt_index_with_new_copy_survives_updates},
+        {"corrupt_index_with_old_copy_survives_updates", test_corrupt_index_with_old_copy_survives_updates},
+        {"failed_final_rename_then_updates", test_failed_final_rename_then_updates},
+        {"failed_backup_rename_keeps_index", test_failed_backup_rename_keeps_index},
+        {"lost_write_fails_and_keeps_index", test_lost_write_fails_and_keeps_index},
     };
     int failedTests = 0;
     for (auto &t : tests) {
         int before = g_failures;
+        auto start = std::chrono::steady_clock::now();
         t.fn();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         bool ok = g_failures == before;
         if (!ok) failedTests++;
-        std::printf("%s %s\n", ok ? "ok  " : "FAIL", t.name);
+        std::printf("%s %s (%ld ms)\n", ok ? "ok  " : "FAIL", t.name, (long)ms.count());
     }
     std::printf("%d of %zu tests failed\n", failedTests, sizeof(tests) / sizeof(tests[0]));
     return failedTests ? 1 : 0;

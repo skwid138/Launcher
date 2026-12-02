@@ -29,6 +29,19 @@ test/host/backup_manager/run.sh /path/to/tree    # any tree with src/backup_mana
 | `index_full_card_fails_and_keeps_index` | A short write is reported as success | fails |
 | `first_index_write_interrupted_twice` | A cut during the first write leaves an index that is unreadable for good | fails |
 | `corrupt_index_falls_back_to_previous_copy` | No previous copy to fall back to | fails |
+| `empty_index_falls_back_to_previous_copy` | Same, for an index left empty | fails |
+| `unreadable_index_without_copies_is_reported` | control: an unreadable index with no copy is reported, not replaced | passes |
+| `only_new_copy_survives_later_updates` | Only `.new` is valid (a first write cut before its rename); later interrupted updates | fails |
+| `only_new_copy_kept_when_its_rename_fails` | Same, when `.new` cannot be renamed into place: it must not be overwritten | fails |
+| `corrupt_index_with_new_copy_survives_updates` | Unreadable index, valid `.new`; with and without failing renames | fails |
+| `corrupt_index_with_old_copy_survives_updates` | Unreadable index, valid `.old`; with and without failing renames | fails |
+| `failed_final_rename_then_updates` | The rename of `.new` to the index fails, then more updates | fails |
+| `failed_backup_rename_keeps_index` | The rename of the index to `.old` fails | fails |
+| `lost_write_fails_and_keeps_index` | The card acknowledges the new copy but keeps nothing | fails |
+
+The last five index tests also fail on the first revision of the index fix (`65b1e0b`), which overwrote `.new` while it was the only current copy.
+
+Each test prints its run time. The whole suite takes a few seconds.
 
 ## SD model assumptions
 
@@ -36,6 +49,10 @@ These are deliberate simplifications, **not** claims about FAT durability:
 - bytes persist in write order;
 - a truncating open empties the file at once;
 - `rename` is atomic and fails if the destination exists;
-- a power cut is an exception raised at a chosen mutating step.
+- a power cut is an exception raised at a chosen mutating step;
+- two SD errors can be injected:
+  - `g_renameFails`: a rename returns false and changes nothing;
+  - `g_dropWrites`: writes report success but store nothing. This models a write the card acknowledged and then lost: Arduino's `File::close()` returns nothing, so it cannot report a failed flush.
+- The nested power-loss searches only cut inside the first two bytes of each file write (`CoarseWrites`). A strict prefix of a JSON document never parses, so later cut points only repeat the "partial file" state. `index_survives_power_loss_at_every_step` still cuts at every byte.
 
 FAT directory and allocation-table updates, controller write caching and torn sectors are not modelled. They need fault injection on hardware.
