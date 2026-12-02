@@ -42,7 +42,8 @@ extern FakeCard g_card;
 class File : public Stream {
 public:
     File() = default;
-    File(const std::string &path, bool writing, bool isDir) : path_(path), writing_(writing), isDir_(isDir), ok_(true) {
+    File(const std::string &path, bool writing, bool isDir)
+        : path_(path), writing_(writing), isDir_(isDir), ok_(true) {
         if (isDir) {
             for (auto &kv : g_card.files)
                 if (parentOf(kv.first) == path) children_.push_back(kv.first);
@@ -107,7 +108,9 @@ public:
         if (!g_card.files.count(p)) return File();
         return File(p, false, false);
     }
-    bool exists(const String &path) { return g_card.files.count(path.str()) || g_card.dirs.count(path.str()); }
+    bool exists(const String &path) {
+        return g_card.files.count(path.str()) || g_card.dirs.count(path.str());
+    }
     bool mkdir(const String &path) {
         if (g_card.dirs.count(path.str())) return false;
         spendStep();

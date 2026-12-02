@@ -46,7 +46,8 @@ const LauncherPartitionEntry *launcherPartitionFindByLabel(const LauncherPartiti
         if (std::strcmp(e.label, l) == 0) return &e;
     return nullptr;
 }
-const esp_partition_t *esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char *l) {
+const esp_partition_t *
+esp_partition_find_first(esp_partition_type_t, esp_partition_subtype_t, const char *l) {
     for (auto &p : g_parts)
         if (std::strcmp(p.label, l) == 0) return &p;
     return nullptr;
@@ -74,13 +75,13 @@ esp_err_t esp_flash_erase_region(void *, uint32_t a, uint32_t n) {
 
 // ---------------------------------------------------------------------------------------
 static int g_failures = 0;
-#define CHECK(cond)                                                                            \
-    do {                                                                                       \
-        if (!(cond)) {                                                                         \
-            std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);             \
-            g_failures++;                                                                      \
-            return;                                                                            \
-        }                                                                                      \
+#define CHECK(cond)                                                                                          \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                           \
+            g_failures++;                                                                                    \
+            return;                                                                                          \
+        }                                                                                                    \
     } while (0)
 
 static const uint32_t kSize = 0x2000;
@@ -163,8 +164,12 @@ static const char *kNew2 = "/bkp/aaaa0001-app/SPIFFS.p2.1.bin";
 static FakeCard seedIndex() {
     g_card = FakeCard{};
     g_card.dirs.insert("/bkp");
-    BackupInstallInfo a{"aaaa0001", "/fw/app.bin", "app", {{"SPIFFS", "p1", kOld1}, {"SPIFFS", "p2", kOld2}}};
-    BackupInstallInfo b{"bbbb0002", "/fw/other.bin", "other", {{"FAT", "vfs", "/bkp/bbbb0002-other/FAT.vfs.0.bin"}}};
+    BackupInstallInfo a{
+        "aaaa0001", "/fw/app.bin", "app", {{"SPIFFS", "p1", kOld1}, {"SPIFFS", "p2", kOld2}}
+    };
+    BackupInstallInfo b{
+        "bbbb0002", "/fw/other.bin", "other", {{"FAT", "vfs", "/bkp/bbbb0002-other/FAT.vfs.0.bin"}}
+    };
     if (!saveInstalledToConfig(a) || !saveInstalledToConfig(b)) std::abort();
     return g_card;
 }
@@ -276,8 +281,14 @@ static void checkTwoUpdatesAtEveryStep(
             CHECK(a.appNum == "aaaa0001");
             CHECK(loadInstalledFromConfig("bbbb0002").appNum == "bbbb0002");
             if (pathOf(a, "p1") != seen1) {
-                std::fprintf(stderr, "  k1=%ld k2=%ld: p1 regressed from %s to %s\n", k1, k2, seen1.c_str(),
-                             pathOf(a, "p1").c_str());
+                std::fprintf(
+                    stderr,
+                    "  k1=%ld k2=%ld: p1 regressed from %s to %s\n",
+                    k1,
+                    k2,
+                    seen1.c_str(),
+                    pathOf(a, "p1").c_str()
+                );
             }
             CHECK(pathOf(a, "p1") == seen1);
             String p2 = pathOf(a, "p2");
@@ -424,7 +435,9 @@ static void corruptIndexThenLoad(const std::string &contents) {
     CHECK(a.appNum == "aaaa0001");
     CHECK(pathOf(a, "p1") == kOld1);
 }
-static void test_corrupt_index_falls_back_to_previous_copy() { corruptIndexThenLoad("{\"Installed\":[{\"app"); }
+static void test_corrupt_index_falls_back_to_previous_copy() {
+    corruptIndexThenLoad("{\"Installed\":[{\"app");
+}
 static void test_empty_index_falls_back_to_previous_copy() { corruptIndexThenLoad(""); }
 
 // Unchanged upstream behaviour, pinned: an unreadable index with no copy is reported, not
@@ -445,33 +458,35 @@ int main() {
         const char *name;
         void (*fn)();
     } tests[] = {
-        {"restore_partition_missing_target_fails", test_restore_partition_missing_target_fails},
-        {"restore_last_missing_file_fails_before_writing", test_restore_last_missing_file_fails_before_writing},
+        {"restore_partition_missing_target_fails",              test_restore_partition_missing_target_fails      },
+        {"restore_last_missing_file_fails_before_writing",
+         test_restore_last_missing_file_fails_before_writing                                                     },
         {"restore_last_missing_partition_fails_before_writing",
-         test_restore_last_missing_partition_fails_before_writing},
-        {"restore_last_happy_path", test_restore_last_happy_path},
-        {"restore_last_skips_partition_never_backed_up", test_restore_last_skips_partition_never_backed_up},
-        {"index_survives_power_loss_at_every_step", test_index_survives_power_loss_at_every_step},
-        {"index_survives_two_power_losses", test_index_survives_two_power_losses},
-        {"index_full_card_fails_and_keeps_index", test_index_full_card_fails_and_keeps_index},
-        {"first_index_write_interrupted_twice", test_first_index_write_interrupted_twice},
-        {"corrupt_index_falls_back_to_previous_copy", test_corrupt_index_falls_back_to_previous_copy},
-        {"empty_index_falls_back_to_previous_copy", test_empty_index_falls_back_to_previous_copy},
-        {"unreadable_index_without_copies_is_reported", test_unreadable_index_without_copies_is_reported},
-        {"only_new_copy_survives_later_updates", test_only_new_copy_survives_later_updates},
-        {"only_new_copy_kept_when_its_rename_fails", test_only_new_copy_kept_when_its_rename_fails},
-        {"corrupt_index_with_new_copy_survives_updates", test_corrupt_index_with_new_copy_survives_updates},
-        {"corrupt_index_with_old_copy_survives_updates", test_corrupt_index_with_old_copy_survives_updates},
-        {"failed_final_rename_then_updates", test_failed_final_rename_then_updates},
-        {"failed_backup_rename_keeps_index", test_failed_backup_rename_keeps_index},
-        {"lost_write_fails_and_keeps_index", test_lost_write_fails_and_keeps_index},
+         test_restore_last_missing_partition_fails_before_writing                                                },
+        {"restore_last_happy_path",                             test_restore_last_happy_path                     },
+        {"restore_last_skips_partition_never_backed_up",        test_restore_last_skips_partition_never_backed_up},
+        {"index_survives_power_loss_at_every_step",             test_index_survives_power_loss_at_every_step     },
+        {"index_survives_two_power_losses",                     test_index_survives_two_power_losses             },
+        {"index_full_card_fails_and_keeps_index",               test_index_full_card_fails_and_keeps_index       },
+        {"first_index_write_interrupted_twice",                 test_first_index_write_interrupted_twice         },
+        {"corrupt_index_falls_back_to_previous_copy",           test_corrupt_index_falls_back_to_previous_copy   },
+        {"empty_index_falls_back_to_previous_copy",             test_empty_index_falls_back_to_previous_copy     },
+        {"unreadable_index_without_copies_is_reported",         test_unreadable_index_without_copies_is_reported },
+        {"only_new_copy_survives_later_updates",                test_only_new_copy_survives_later_updates        },
+        {"only_new_copy_kept_when_its_rename_fails",            test_only_new_copy_kept_when_its_rename_fails    },
+        {"corrupt_index_with_new_copy_survives_updates",        test_corrupt_index_with_new_copy_survives_updates},
+        {"corrupt_index_with_old_copy_survives_updates",        test_corrupt_index_with_old_copy_survives_updates},
+        {"failed_final_rename_then_updates",                    test_failed_final_rename_then_updates            },
+        {"failed_backup_rename_keeps_index",                    test_failed_backup_rename_keeps_index            },
+        {"lost_write_fails_and_keeps_index",                    test_lost_write_fails_and_keeps_index            },
     };
     int failedTests = 0;
     for (auto &t : tests) {
         int before = g_failures;
         auto start = std::chrono::steady_clock::now();
         t.fn();
-        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        auto ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
         bool ok = g_failures == before;
         if (!ok) failedTests++;
         std::printf("%s %s (%ld ms)\n", ok ? "ok  " : "FAIL", t.name, (long)ms.count());
