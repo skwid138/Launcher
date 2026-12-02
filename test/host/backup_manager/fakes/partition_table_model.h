@@ -10,4 +10,5 @@ struct LauncherPartitionTable {
     std::vector<LauncherPartitionEntry> entries;
 };
 bool launcherPartitionReadCurrentUnchecked(LauncherPartitionTable &table, String *error = nullptr);
-const LauncherPartitionEntry *launcherPartitionFindByLabel(const LauncherPartitionTable &table, const char *label);
+const LauncherPartitionEntry *
+launcherPartitionFindByLabel(const LauncherPartitionTable &table, const char *label);
