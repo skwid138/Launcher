@@ -1945,7 +1945,7 @@ bool webPartitionBackup(WebParamMap &params, String &error, String &outPath) {
         bool indexed = false;
         outPath = backupPartition(appNum, label.c_str(), typeName.c_str(), &indexed);
         if (!outPath.isEmpty() && !indexed) {
-            error = "Backup saved: " + outPath + ", but backupData.json was not updated";
+            error = "Backup " + outPath + " was kept but not recorded in backupData.json";
             return false;
         }
     } else {
