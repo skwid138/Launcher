@@ -402,7 +402,7 @@ static bool restoreFail(const char *label) {
     return false;
 }
 
-String backupPartition(const String &appNum, const char *partitionLabel, const char *type) {
+String backupPartition(const String &appNum, const char *partitionLabel, const char *type, bool *indexed) {
     RAM_LOG("backupPartition-start");
     if (!setupSdCard()) return "";
 
@@ -454,9 +454,21 @@ String backupPartition(const String &appNum, const char *partitionLabel, const c
         progressHandler(written, total);
     }
     outFile.close();
+    // close() cannot report a failed flush, so check what the card kept.
+    File check = SDM.open(outPath, FILE_READ);
+    const bool kept = check && check.size() == total;
+    check.close();
+    if (!kept) {
+        SDM.remove(outPath);
+        return backupFail(partitionLabel);
+    }
 
-    updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
-    displayMsg("Backup saved");
+    // The file is complete: keep it even if the index can't point to it, and name it, so it
+    // can still be restored by hand (PMan > Restore can pick any file on the card).
+    const bool linked = updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
+    if (indexed) *indexed = linked;
+    if (linked) displayMsg("Backup saved");
+    else displayError("Backup saved: " + outPath + "\nbackupData.json not updated");
     RAM_LOG("backupPartition-end");
     return outPath;
 }
@@ -467,8 +479,9 @@ bool backupAllPartitionsForApp(const String &appNum) {
 
     bool ok = true;
     for (const BackupPartitionInfo &part : info.partitions) {
-        String path = backupPartition(appNum, part.label.c_str(), part.type.c_str());
-        if (path.isEmpty()) ok = false;
+        bool indexed = false;
+        String path = backupPartition(appNum, part.label.c_str(), part.type.c_str(), &indexed);
+        if (path.isEmpty() || !indexed) ok = false; // Restore Last Data wouldn't find it
     }
     return ok;
 }
