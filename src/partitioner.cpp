@@ -822,10 +822,12 @@ void partList() {
                      } else if (selected == 5) {
                          if (!linkedAppNum.isEmpty()) {
                              String typeName = dataSubtypeName(entry.subtype);
-                             String path = backupPartition(linkedAppNum, entry.label, typeName.c_str());
+                             bool indexed = false;
+                             String path =
+                                 backupPartition(linkedAppNum, entry.label, typeName.c_str(), &indexed);
                              if (path.isEmpty()) {
                                  displayError("Backup failed");
-                             } else {
+                             } else if (indexed) {
                                  displayMsg("Backup saved!");
                              }
                          } else {

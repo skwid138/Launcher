@@ -39,8 +39,11 @@ String backupDirForApp(const String &appNum);
 int nextBackupIndex(const String &appNum, const char *type, const char *label);
 
 // Backup a single partition by label; saves to /bkp/{appNum}-{appName}/{type}.{label}.{x}.bin
-// Returns the created file path, or empty string on error
-String backupPartition(const String &appNum, const char *partitionLabel, const char *type);
+// Returns the created file path, or empty string on error. A written file is kept, but not
+// recorded, when backupData.json can't be updated or the file can't be reopened to verify it;
+// *indexed (if given) is true only when it was verified and recorded.
+String
+backupPartition(const String &appNum, const char *partitionLabel, const char *type, bool *indexed = nullptr);
 
 // Backup all partitions registered in config.conf for this appNum
 bool backupAllPartitionsForApp(const String &appNum);

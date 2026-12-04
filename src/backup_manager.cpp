@@ -42,23 +42,81 @@ String generateAppNum(const String &sdFilepath) {
     return String(buf);
 }
 
-static bool readBackupDoc(JsonDocument &doc) {
-    if (!setupSdCard()) return false;
-    File f = SDM.open(BACKUP_DATA_PATH, FILE_READ);
-    if (!f) return true; // file not yet created — doc stays empty/null, that's OK
+// backupData.json is replaced, never rewritten in place: the new index is written to
+// ".new" and read back, the current one is renamed to ".old", then ".new" takes the
+// index's name. readBackupDoc() falls back to ".new", then ".old", so a failed or cut-off
+// write or rename leaves a readable copy. This is ordinary error handling, not a FAT
+// durability guarantee: a rename or write cut off inside the filesystem itself can still
+// damage the directory.
+#define BACKUP_DATA_NEW BACKUP_DATA_PATH ".new"
+#define BACKUP_DATA_OLD BACKUP_DATA_PATH ".old"
+
+static bool parseBackupFile(const char *path, JsonDocument &doc) {
+    File f = SDM.open(path, FILE_READ);
+    if (!f) return false;
     DeserializationError err = deserializeJson(doc, f);
     f.close();
-    return err == DeserializationError::Ok || err == DeserializationError::EmptyInput;
+    return err == DeserializationError::Ok;
+}
+
+static bool readBackupDoc(JsonDocument &doc) {
+    if (!setupSdCard()) return false;
+    // Newest complete copy first: the index, a ".new" whose rename was cut off, ".old".
+    for (const char *path : {BACKUP_DATA_PATH, BACKUP_DATA_NEW, BACKUP_DATA_OLD}) {
+        if (parseBackupFile(path, doc)) return true;
+    }
+    doc.clear();
+    // No index yet, or an empty one, just means nothing is registered.
+    File f = SDM.open(BACKUP_DATA_PATH, FILE_READ);
+    if (!f) return true;
+    const bool empty = f.size() == 0;
+    f.close();
+    if (!empty) log_w("readBackupDoc: %s is unreadable and has no usable copy", BACKUP_DATA_PATH);
+    return empty;
+}
+
+// Make ".new" (already read back) the index, keeping the current index as ".old".
+static bool commitNewBackupDoc() {
+    if (SDM.exists(BACKUP_DATA_OLD) && !SDM.remove(BACKUP_DATA_OLD)) return false;
+    if (SDM.exists(BACKUP_DATA_PATH) && !SDM.rename(BACKUP_DATA_PATH, BACKUP_DATA_OLD)) return false;
+    if (!SDM.rename(BACKUP_DATA_NEW, BACKUP_DATA_PATH)) {
+        log_w("writeBackupDoc: could not rename %s; it stays the newest copy", BACKUP_DATA_NEW);
+        return false;
+    }
+    return true;
 }
 
 static bool writeBackupDoc(const JsonDocument &doc) {
     if (!setupSdCard()) return false;
     SDM.mkdir("/bkp");
-    File f = SDM.open(BACKUP_DATA_PATH, FILE_WRITE);
+    // ".new" is overwritten below. If it is the copy readBackupDoc() uses (the index is
+    // missing or unreadable, e.g. after a failed or cut-off rename), it becomes the index
+    // first; if that fails, stop rather than overwrite the newest copy.
+    {
+        JsonDocument current;
+        if (!parseBackupFile(BACKUP_DATA_PATH, current) && parseBackupFile(BACKUP_DATA_NEW, current) &&
+            !commitNewBackupDoc())
+            return false;
+    }
+
+    File f = SDM.open(BACKUP_DATA_NEW, FILE_WRITE);
     if (!f) return false;
-    serializeJson(doc, f);
+    const size_t expected = measureJson(doc);
+    const size_t written = serializeJson(doc, f);
     f.close();
-    return true;
+    // Read the copy back before anything is replaced: close() cannot report a failed flush.
+    JsonDocument check;
+    if (written != expected || !parseBackupFile(BACKUP_DATA_NEW, check)) {
+        log_w(
+            "writeBackupDoc: wrote %u of %u bytes, read back %s",
+            (unsigned)written,
+            (unsigned)expected,
+            written == expected ? "failed" : "skipped"
+        );
+        SDM.remove(BACKUP_DATA_NEW);
+        return false;
+    }
+    return commitNewBackupDoc();
 }
 
 static JsonObject findInstalledEntry(JsonDocument &doc, const String &appNum) {
@@ -315,7 +373,7 @@ static bool restoreFail(const char *label) {
     return false;
 }
 
-String backupPartition(const String &appNum, const char *partitionLabel, const char *type) {
+String backupPartition(const String &appNum, const char *partitionLabel, const char *type, bool *indexed) {
     RAM_LOG("backupPartition-start");
     if (!setupSdCard()) return "";
 
@@ -367,9 +425,25 @@ String backupPartition(const String &appNum, const char *partitionLabel, const c
         progressHandler(written, total);
     }
     outFile.close();
+    // close() cannot report a failed flush, so check what the card kept. A file that reads
+    // back short is incomplete and goes; one that can't be reopened may still be whole, so it
+    // stays, but is not recorded: Restore Last Data would trust it.
+    File check = SDM.open(outPath, FILE_READ);
+    const bool reopened = static_cast<bool>(check);
+    const bool complete = reopened && check.size() == total;
+    check.close();
+    if (reopened && !complete) {
+        SDM.remove(outPath);
+        return backupFail(partitionLabel);
+    }
 
-    updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
-    displayMsg("Backup saved");
+    // Keep the file even if the index can't point to it, and name it, so it can still be
+    // restored by hand (PMan > Restore can pick any file on the card).
+    const bool linked = complete && updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
+    if (indexed) *indexed = linked;
+    if (linked) displayMsg("Backup saved");
+    else if (!complete) displayError("Backup not verified: " + outPath + "\nbackupData.json not updated");
+    else displayError("Backup saved: " + outPath + "\nbackupData.json not updated");
     RAM_LOG("backupPartition-end");
     return outPath;
 }
@@ -380,8 +454,9 @@ bool backupAllPartitionsForApp(const String &appNum) {
 
     bool ok = true;
     for (const BackupPartitionInfo &part : info.partitions) {
-        String path = backupPartition(appNum, part.label.c_str(), part.type.c_str());
-        if (path.isEmpty()) ok = false;
+        bool indexed = false;
+        String path = backupPartition(appNum, part.label.c_str(), part.type.c_str(), &indexed);
+        if (path.isEmpty() || !indexed) ok = false; // Restore Last Data wouldn't find it
     }
     return ok;
 }
