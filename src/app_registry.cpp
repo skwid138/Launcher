@@ -548,12 +548,14 @@ static void showAppBackupMenu(const String &appNum) {
         String optLabel = bp.type + ":" + bp.label + status;
         opts.push_back({optLabel, [appNum, bp]() {
                             displayRedStripe(("Backing up " + bp.label + "...").c_str());
-                            String path = backupPartition(appNum, bp.label.c_str(), bp.type.c_str());
+                            bool indexed = false;
+                            String path =
+                                backupPartition(appNum, bp.label.c_str(), bp.type.c_str(), &indexed);
                             if (path.isEmpty()) {
                                 displayError("Backup failed: " + bp.label);
                                 return;
                             }
-                            displayMsg("Backup saved!");
+                            if (indexed) displayMsg("Backup saved!");
                         }});
     }
 
