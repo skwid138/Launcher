@@ -1,10 +1,11 @@
 // Host fake SD card: an in-memory FAT-like filesystem with power-loss injection.
 // Every mutating step (truncating open, each written byte, rename, remove, mkdir) spends
 // one unit of g_stepBudget; when it reaches zero the "power" fails (PowerLoss is thrown).
-// Two error injections model SD errors that are not power cuts: g_renameFails makes a
+// Three error injections model SD errors that are not power cuts: g_renameFails makes a
 // rename return false and change nothing; g_dropWrites makes file writes report success
 // but store nothing (a write the card acknowledged and lost; Arduino's void
-// File::close() cannot report a failed flush).
+// File::close() cannot report a failed flush). g_lostTail drops the last bytes of each file
+// written when it is closed (a final buffer the card acknowledged and lost at close).
 // Assumptions (a deliberate simplification, not a FAT durability claim): written bytes
 // persist in order, a truncating open empties the file at once, rename is atomic and
 // fails when the destination exists.
@@ -23,6 +24,7 @@ struct PowerLoss {};
 extern long g_stepBudget; // < 0: unlimited
 extern long g_freeBytes;  // < 0: unlimited; at 0, file writes return 0 (card full)
 extern bool g_dropWrites; // file writes report success but store nothing
+extern long g_lostTail;   // bytes of each written file lost at close()
 // < 0: every written byte is a step. N >= 0: only the first N bytes after each open are, so
 // a cut can leave a file empty, partial or complete, without one cut point per byte.
 extern long g_byteStepLimit;
@@ -58,7 +60,13 @@ public:
         auto it = g_card.files.find(path_);
         return it == g_card.files.end() ? 0 : it->second.size();
     }
-    void close() { ok_ = false; }
+    void close() {
+        if (ok_ && writing_ && g_lostTail > 0) {
+            std::vector<uint8_t> &v = g_card.files[path_];
+            v.resize(v.size() > (size_t)g_lostTail ? v.size() - g_lostTail : 0);
+        }
+        ok_ = false;
+    }
     void flush() {}
     int read() override {
         auto it = g_card.files.find(path_);

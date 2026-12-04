@@ -13,18 +13,21 @@
 long g_stepBudget = -1;
 long g_freeBytes = -1;
 bool g_dropWrites = false;
+long g_lostTail = 0;
 long g_byteStepLimit = -1;
 std::function<bool(const std::string &, const std::string &)> g_renameFails;
 FakeCard g_card;
 SDFS SD;
 int prog_handler = 0;
 std::vector<std::string> g_errors;
+std::vector<std::string> g_messages;
+static bool g_flashReadFails = false;
 
 static std::vector<uint8_t> g_flash(0x100000, 0xFF);
 static std::vector<esp_partition_t> g_parts;
 
 void displayRedStripe(const String &) {}
-void displayMsg(String, bool) {}
+void displayMsg(String t, bool) { g_messages.push_back(t.str()); }
 void displayError(String t, bool) { g_errors.push_back(t.str()); }
 void progressHandler(size_t, size_t) {}
 void launcherConsolePrintf(const char *, ...) {}
@@ -61,6 +64,7 @@ esp_err_t esp_partition_write(const esp_partition_t *p, size_t off, const void *
     return ESP_OK;
 }
 esp_err_t esp_flash_read(void *, void *buf, uint32_t a, uint32_t n) {
+    if (g_flashReadFails) return ESP_FAIL;
     std::memcpy(buf, g_flash.data() + a, n);
     return ESP_OK;
 }
@@ -453,32 +457,147 @@ static void test_unreadable_index_without_copies_is_reported() {
     CHECK(std::string(now.begin(), now.end()) == junk);
 }
 
+// ---------------------------------------------------------------------------------------
+// backupPartition(): the backup file is written, then its link is recorded in the index.
+// Complete success, a saved file whose link could not be recorded, and failure must be told
+// apart, and a saved file is never removed because its link could not be recorded.
+static const char *kNext1 = "/bkp/aaaa0001-app/SPIFFS.p1.2.bin";
+static const char *kNext2 = "/bkp/aaaa0001-app/SPIFFS.p2.2.bin";
+
+// seedIndex(), plus partitions p1 and p2 (flash holds 0x55) and their existing backups
+// kOld1/kOld2 on the card, so new backups are named kNew1/kNew2.
+static FakeCard seedBackupFixture() {
+    seedIndex();
+    g_parts.clear();
+    addPart("p1", 0x10000);
+    addPart("p2", 0x20000);
+    std::fill(g_flash.begin(), g_flash.end(), 0x55);
+    g_card.dirs.insert("/bkp/aaaa0001-app");
+    putFile(kOld1, kSize, 0x11);
+    putFile(kOld2, kSize, 0x22);
+    g_errors.clear();
+    g_messages.clear();
+    return g_card;
+}
+
+static bool shown(const std::string &text) {
+    for (const std::vector<std::string> *log : {&g_errors, &g_messages})
+        for (const std::string &m : *log)
+            if (m.find(text) != std::string::npos) return true;
+    return false;
+}
+
+static bool holdsBackup(const char *path) {
+    auto it = g_card.files.find(path);
+    return it != g_card.files.end() && it->second == std::vector<uint8_t>(kSize, 0x55);
+}
+
+// Control: the file is written and linked, and no error is shown.
+static void test_backup_saved_and_linked() {
+    seedBackupFixture();
+    CHECK(backupPartition("aaaa0001", "p1", "SPIFFS") == kNew1);
+    CHECK(holdsBackup(kNew1));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kNew1);
+    CHECK(g_errors.empty());
+    CHECK(shown("Backup saved"));
+}
+
+// Room for the backup file but not for a new index copy: the file is kept and named to the
+// user, the index keeps its previous link, and an error is shown instead of plain success.
+static void test_backup_kept_and_named_when_index_update_fails() {
+    FakeCard seed = seedBackupFixture();
+    g_freeBytes = kSize + 40;
+    String path = backupPartition("aaaa0001", "p1", "SPIFFS");
+    g_freeBytes = -1;
+    CHECK(path == kNew1);
+    CHECK(holdsBackup(kNew1));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+    CHECK(!g_errors.empty());
+    CHECK(shown(kNew1));
+    // The next backup takes the next name and leaves the unlinked file alone.
+    CHECK(backupPartition("aaaa0001", "p1", "SPIFFS") == kNext1);
+    CHECK(holdsBackup(kNew1));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kNext1);
+}
+
+// The pre-delete backup counts as done only once every link is recorded. Saved but unlinked
+// files are kept.
+static void test_backup_all_fails_when_links_are_not_recorded() {
+    FakeCard seed = seedBackupFixture();
+    bool ok;
+    {
+        RenameFailure f([](const std::string &, const std::string &to) { return to == kIndexOld; });
+        ok = backupAllPartitionsForApp("aaaa0001");
+    }
+    CHECK(!ok);
+    CHECK(holdsBackup(kNew1));
+    CHECK(holdsBackup(kNew2));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(backupAllPartitionsForApp("aaaa0001")); // once the index can be updated
+    BackupInstallInfo a = loadInstalledFromConfig("aaaa0001");
+    CHECK(pathOf(a, "p1") == kNext1);
+    CHECK(pathOf(a, "p2") == kNext2);
+}
+
+// The card acknowledges every write but loses the final buffer at close (File::close()
+// cannot report a failed flush): the short file is removed, the backup fails and the index
+// keeps its previous link.
+static void test_backup_fails_when_file_is_cut_short() {
+    FakeCard seed = seedBackupFixture();
+    g_lostTail = 512;
+    String path = backupPartition("aaaa0001", "p1", "SPIFFS");
+    g_lostTail = 0;
+    CHECK(path.isEmpty());
+    CHECK(shown("Backup failed"));
+    CHECK(!g_card.files.count(kNew1));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+}
+
+// Control: a flash read error fails the backup without touching the index.
+static void test_backup_fails_on_flash_read_error() {
+    FakeCard seed = seedBackupFixture();
+    g_flashReadFails = true;
+    String path = backupPartition("aaaa0001", "p1", "SPIFFS");
+    g_flashReadFails = false;
+    CHECK(path.isEmpty());
+    CHECK(shown("Backup failed"));
+    CHECK(!g_card.files.count(kNew1));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+}
+
 int main() {
     struct {
         const char *name;
         void (*fn)();
     } tests[] = {
-        {"restore_partition_missing_target_fails",              test_restore_partition_missing_target_fails      },
+        {"restore_partition_missing_target_fails",              test_restore_partition_missing_target_fails       },
         {"restore_last_missing_file_fails_before_writing",
-         test_restore_last_missing_file_fails_before_writing                                                     },
+         test_restore_last_missing_file_fails_before_writing                                                      },
         {"restore_last_missing_partition_fails_before_writing",
-         test_restore_last_missing_partition_fails_before_writing                                                },
-        {"restore_last_happy_path",                             test_restore_last_happy_path                     },
-        {"restore_last_skips_partition_never_backed_up",        test_restore_last_skips_partition_never_backed_up},
-        {"index_survives_power_loss_at_every_step",             test_index_survives_power_loss_at_every_step     },
-        {"index_survives_two_power_losses",                     test_index_survives_two_power_losses             },
-        {"index_full_card_fails_and_keeps_index",               test_index_full_card_fails_and_keeps_index       },
-        {"first_index_write_interrupted_twice",                 test_first_index_write_interrupted_twice         },
-        {"corrupt_index_falls_back_to_previous_copy",           test_corrupt_index_falls_back_to_previous_copy   },
-        {"empty_index_falls_back_to_previous_copy",             test_empty_index_falls_back_to_previous_copy     },
-        {"unreadable_index_without_copies_is_reported",         test_unreadable_index_without_copies_is_reported },
-        {"only_new_copy_survives_later_updates",                test_only_new_copy_survives_later_updates        },
-        {"only_new_copy_kept_when_its_rename_fails",            test_only_new_copy_kept_when_its_rename_fails    },
-        {"corrupt_index_with_new_copy_survives_updates",        test_corrupt_index_with_new_copy_survives_updates},
-        {"corrupt_index_with_old_copy_survives_updates",        test_corrupt_index_with_old_copy_survives_updates},
-        {"failed_final_rename_then_updates",                    test_failed_final_rename_then_updates            },
-        {"failed_backup_rename_keeps_index",                    test_failed_backup_rename_keeps_index            },
-        {"lost_write_fails_and_keeps_index",                    test_lost_write_fails_and_keeps_index            },
+         test_restore_last_missing_partition_fails_before_writing                                                 },
+        {"restore_last_happy_path",                             test_restore_last_happy_path                      },
+        {"restore_last_skips_partition_never_backed_up",        test_restore_last_skips_partition_never_backed_up },
+        {"index_survives_power_loss_at_every_step",             test_index_survives_power_loss_at_every_step      },
+        {"index_survives_two_power_losses",                     test_index_survives_two_power_losses              },
+        {"index_full_card_fails_and_keeps_index",               test_index_full_card_fails_and_keeps_index        },
+        {"first_index_write_interrupted_twice",                 test_first_index_write_interrupted_twice          },
+        {"corrupt_index_falls_back_to_previous_copy",           test_corrupt_index_falls_back_to_previous_copy    },
+        {"empty_index_falls_back_to_previous_copy",             test_empty_index_falls_back_to_previous_copy      },
+        {"unreadable_index_without_copies_is_reported",         test_unreadable_index_without_copies_is_reported  },
+        {"only_new_copy_survives_later_updates",                test_only_new_copy_survives_later_updates         },
+        {"only_new_copy_kept_when_its_rename_fails",            test_only_new_copy_kept_when_its_rename_fails     },
+        {"corrupt_index_with_new_copy_survives_updates",        test_corrupt_index_with_new_copy_survives_updates },
+        {"corrupt_index_with_old_copy_survives_updates",        test_corrupt_index_with_old_copy_survives_updates },
+        {"failed_final_rename_then_updates",                    test_failed_final_rename_then_updates             },
+        {"failed_backup_rename_keeps_index",                    test_failed_backup_rename_keeps_index             },
+        {"lost_write_fails_and_keeps_index",                    test_lost_write_fails_and_keeps_index             },
+        {"backup_saved_and_linked",                             test_backup_saved_and_linked                      },
+        {"backup_kept_and_named_when_index_update_fails",       test_backup_kept_and_named_when_index_update_fails},
+        {"backup_all_fails_when_links_are_not_recorded",        test_backup_all_fails_when_links_are_not_recorded },
+        {"backup_fails_when_file_is_cut_short",                 test_backup_fails_when_file_is_cut_short          },
+        {"backup_fails_on_flash_read_error",                    test_backup_fails_on_flash_read_error             },
     };
     int failedTests = 0;
     for (auto &t : tests) {

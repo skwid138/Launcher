@@ -3,7 +3,7 @@
 These tests compile `src/backup_manager.cpp` and `backup_manager.h` **unmodified**, against small fakes in `fakes/`, and run behaviour tests on macOS or Linux. The fakes cover:
 - an in-memory SD card with power-loss and full-card injection;
 - flash and `esp_partition`;
-- display stubs.
+- display stubs that record the messages shown.
 
 ```sh
 git submodule update --init lib/ArduinoJson
@@ -38,8 +38,13 @@ test/host/backup_manager/run.sh /path/to/tree    # any tree with src/backup_mana
 | `failed_final_rename_then_updates` | The rename of `.new` to the index fails, then more updates | fails |
 | `failed_backup_rename_keeps_index` | The rename of the index to `.old` fails | fails |
 | `lost_write_fails_and_keeps_index` | The card acknowledges the new copy but keeps nothing | fails |
+| `backup_saved_and_linked` | control: a backup file is written and linked, with no error | passes |
+| `backup_kept_and_named_when_index_update_fails` | Room for the backup file but not the index: "Backup saved" is shown, and the file isn't named | fails |
+| `backup_all_fails_when_links_are_not_recorded` | The pre-delete backup reports success although no link was recorded | fails |
+| `backup_fails_when_file_is_cut_short` | The card loses the backup file's final buffer at close: reported as saved | fails |
+| `backup_fails_on_flash_read_error` | control: a flash read error fails the backup and leaves the index alone | passes |
 
-The last five index tests also fail on the first revision of the index fix (`65b1e0b`), which overwrote `.new` while it was the only current copy.
+The last five index tests also fail on the first revision of the index fix (`65b1e0b`), which overwrote `.new` while it was the only current copy. The three failing `backup_*` tests also fail on its second revision (`53ea0ac`), which ignored the index result in `backupPartition()`. They only call the three-argument `backupPartition()`, so the harness still builds against trees without its optional fourth parameter.
 
 Each test prints its run time. The whole suite takes a few seconds.
 
@@ -50,9 +55,10 @@ These are deliberate simplifications, **not** claims about FAT durability:
 - a truncating open empties the file at once;
 - `rename` is atomic and fails if the destination exists;
 - a power cut is an exception raised at a chosen mutating step;
-- two SD errors can be injected:
+- three SD errors can be injected:
   - `g_renameFails`: a rename returns false and changes nothing;
   - `g_dropWrites`: writes report success but store nothing. This models a write the card acknowledged and then lost: Arduino's `File::close()` returns nothing, so it cannot report a failed flush.
+  - `g_lostTail`: the last N bytes of each written file are dropped at `close()`, a final buffer the card acknowledged and lost.
 - The nested power-loss searches only cut inside the first two bytes of each file write (`CoarseWrites`). A strict prefix of a JSON document never parses, so later cut points only repeat the "partial file" state. `index_survives_power_loss_at_every_step` still cuts at every byte.
 
 FAT directory and allocation-table updates, controller write caching and torn sectors are not modelled. They need fault injection on hardware.
