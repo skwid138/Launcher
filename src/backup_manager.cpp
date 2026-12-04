@@ -454,20 +454,24 @@ String backupPartition(const String &appNum, const char *partitionLabel, const c
         progressHandler(written, total);
     }
     outFile.close();
-    // close() cannot report a failed flush, so check what the card kept.
+    // close() cannot report a failed flush, so check what the card kept. A file that reads
+    // back short is incomplete and goes; one that can't be reopened may still be whole, so it
+    // stays, but is not recorded: Restore Last Data would trust it.
     File check = SDM.open(outPath, FILE_READ);
-    const bool kept = check && check.size() == total;
+    const bool reopened = static_cast<bool>(check);
+    const bool complete = reopened && check.size() == total;
     check.close();
-    if (!kept) {
+    if (reopened && !complete) {
         SDM.remove(outPath);
         return backupFail(partitionLabel);
     }
 
-    // The file is complete: keep it even if the index can't point to it, and name it, so it
-    // can still be restored by hand (PMan > Restore can pick any file on the card).
-    const bool linked = updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
+    // Keep the file even if the index can't point to it, and name it, so it can still be
+    // restored by hand (PMan > Restore can pick any file on the card).
+    const bool linked = complete && updateInstalledBackupPath(appNum, String(partitionLabel), outPath);
     if (indexed) *indexed = linked;
     if (linked) displayMsg("Backup saved");
+    else if (!complete) displayError("Backup not verified: " + outPath + "\nbackupData.json not updated");
     else displayError("Backup saved: " + outPath + "\nbackupData.json not updated");
     RAM_LOG("backupPartition-end");
     return outPath;
