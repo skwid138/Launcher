@@ -1,11 +1,12 @@
 // Host fake SD card: an in-memory FAT-like filesystem with power-loss injection.
 // Every mutating step (truncating open, each written byte, rename, remove, mkdir) spends
 // one unit of g_stepBudget; when it reaches zero the "power" fails (PowerLoss is thrown).
-// Three error injections model SD errors that are not power cuts: g_renameFails makes a
+// Four error injections model SD errors that are not power cuts: g_renameFails makes a
 // rename return false and change nothing; g_dropWrites makes file writes report success
 // but store nothing (a write the card acknowledged and lost; Arduino's void
 // File::close() cannot report a failed flush). g_lostTail drops the last bytes of each file
 // written when it is closed (a final buffer the card acknowledged and lost at close).
+// g_readOpenFails makes opening an existing file for reading fail (e.g. a transient error).
 // Assumptions (a deliberate simplification, not a FAT durability claim): written bytes
 // persist in order, a truncating open empties the file at once, rename is atomic and
 // fails when the destination exists.
@@ -29,6 +30,7 @@ extern long g_lostTail;   // bytes of each written file lost at close()
 // a cut can leave a file empty, partial or complete, without one cut point per byte.
 extern long g_byteStepLimit;
 extern std::function<bool(const std::string &from, const std::string &to)> g_renameFails;
+extern std::function<bool(const std::string &path)> g_readOpenFails;
 inline void spendStep() {
     if (g_stepBudget < 0) return;
     if (g_stepBudget == 0) throw PowerLoss{};
@@ -114,6 +116,7 @@ public:
             return File(p, true, false);
         }
         if (!g_card.files.count(p)) return File();
+        if (g_readOpenFails && g_readOpenFails(p)) return File();
         return File(p, false, false);
     }
     bool exists(const String &path) {

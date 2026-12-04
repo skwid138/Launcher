@@ -16,6 +16,7 @@ bool g_dropWrites = false;
 long g_lostTail = 0;
 long g_byteStepLimit = -1;
 std::function<bool(const std::string &, const std::string &)> g_renameFails;
+std::function<bool(const std::string &)> g_readOpenFails;
 FakeCard g_card;
 SDFS SD;
 int prog_handler = 0;
@@ -555,6 +556,46 @@ static void test_backup_fails_when_file_is_cut_short() {
     CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
 }
 
+// Makes read opens of the matching files fail while in scope.
+struct ReadOpenFailure {
+    explicit ReadOpenFailure(std::function<bool(const std::string &)> fails) {
+        g_readOpenFails = std::move(fails);
+    }
+    ~ReadOpenFailure() { g_readOpenFails = nullptr; }
+};
+
+// The new backup file can't be reopened to check it. That doesn't show it is incomplete, so
+// it is kept and named; but it is unverified, so it is neither recorded nor shown as saved.
+static void test_backup_kept_and_named_when_it_cannot_be_reopened() {
+    FakeCard seed = seedBackupFixture();
+    String path;
+    {
+        ReadOpenFailure f([](const std::string &p) { return p == kNew1; });
+        path = backupPartition("aaaa0001", "p1", "SPIFFS");
+    }
+    CHECK(path == kNew1);
+    CHECK(holdsBackup(kNew1));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+    CHECK(pathOf(loadInstalledFromConfig("aaaa0001"), "p1") == kOld1);
+    CHECK(!g_errors.empty());
+    CHECK(g_messages.empty()); // no plain "Backup saved"
+    CHECK(shown(kNew1));
+}
+
+// Before a delete, an unverified backup counts as failed, and its files are kept.
+static void test_backup_all_fails_when_a_backup_is_unverified() {
+    FakeCard seed = seedBackupFixture();
+    bool ok;
+    {
+        ReadOpenFailure f([](const std::string &p) { return p == kNew1 || p == kNew2; });
+        ok = backupAllPartitionsForApp("aaaa0001");
+    }
+    CHECK(!ok);
+    CHECK(holdsBackup(kNew1));
+    CHECK(holdsBackup(kNew2));
+    CHECK(g_card.files[kIndex] == seed.files.at(kIndex));
+}
+
 // Control: a flash read error fails the backup without touching the index.
 static void test_backup_fails_on_flash_read_error() {
     FakeCard seed = seedBackupFixture();
@@ -598,6 +639,9 @@ int main() {
         {"backup_all_fails_when_links_are_not_recorded",        test_backup_all_fails_when_links_are_not_recorded },
         {"backup_fails_when_file_is_cut_short",                 test_backup_fails_when_file_is_cut_short          },
         {"backup_fails_on_flash_read_error",                    test_backup_fails_on_flash_read_error             },
+        {"backup_kept_and_named_when_it_cannot_be_reopened",
+         test_backup_kept_and_named_when_it_cannot_be_reopened                                                    },
+        {"backup_all_fails_when_a_backup_is_unverified",        test_backup_all_fails_when_a_backup_is_unverified },
     };
     int failedTests = 0;
     for (auto &t : tests) {
