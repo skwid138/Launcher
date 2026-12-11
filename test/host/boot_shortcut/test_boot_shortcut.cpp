@@ -110,6 +110,9 @@ static void test_latch_keeps_the_first_key() {
     CHECK(latch.take() == 1);
     latch.save(false, word("3")); // free again once taken
     CHECK(latch.take() == 2);
+    latch.save(false, word("1")); // index 0 is kept too
+    latch.save(false, word("2"));
+    CHECK(latch.take() == 0);
 }
 
 static void test_invalid_key_does_not_block_a_valid_one() {
@@ -495,6 +498,11 @@ static void test_repeated_presses_boot_once() {
                 CHECK_CTX(r.outcome == Outcome::Launch && r.app == 0 && r.actions == 1, describe(s, r));
 
                 s.presses = {{base, '1', 20}, {base + 30, '3', 20}};
+                r = run(s);
+                CHECK_CTX(r.outcome == Outcome::Launch && r.app == 0 && r.actions == 1, describe(s, r));
+
+                // The second digit is still unread when a frame takes the kept first one.
+                s.presses = {{base, '1', 20}, {base + 100, '3', 20}};
                 r = run(s);
                 CHECK_CTX(r.outcome == Outcome::Launch && r.app == 0 && r.actions == 1, describe(s, r));
             }
