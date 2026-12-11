@@ -209,12 +209,15 @@ uint32_t Engine::reserveGeneration(const char *app) {
     return n;
 }
 
-// The owner's latest copy, verified now, holds exactly `live`: no new copy is needed.
-bool Engine::latestHolds(const AppId &app, const Digest &live) {
-    const GenRef *mark = latestOf(app.s);
+// The data owner's latest copy, verified now, holds exactly `live` in the data's current state
+// format: no new copy is needed. A copy in another format can hold the same bytes (a release
+// that changed its format, on blank data) but can't be restored into this one.
+bool Engine::latestHolds(const Digest &live) {
+    const GenRef *mark = latestOf(rec_.data.owner.s);
     Generation g;
     return mark && mark->sha == live &&
-           lib_.verifyGeneration(app.s, mark->gen, layout_.data, g) == Status::Ok && g.sha == live;
+           lib_.verifyGeneration(rec_.data.owner.s, mark->gen, layout_.data, g) == Status::Ok &&
+           g.sha == live && g.format == rec_.data.format;
 }
 
 bool Engine::roomForCopy() {
@@ -465,7 +468,7 @@ Status Engine::save(uint32_t &gen) {
     if (s != Status::Ok) return s;
     Digest live;
     if (!hashRange(layout_.data.offset, layout_.data.size, nullptr, 0, live)) return Status::FlashError;
-    if (latestHolds(rec_.data.owner, live)) {
+    if (latestHolds(live)) {
         gen = latestOf(rec_.data.owner.s)->gen;
         return Status::Ok;
     }
@@ -529,7 +532,7 @@ Status Engine::beginSwitch(const Request &req) {
         // again, and its write session decides whether the barrier still has to pass.
         Digest live;
         if (!hashRange(layout_.data.offset, layout_.data.size, nullptr, 0, live)) return Status::FlashError;
-        if (latestHolds(rec_.data.owner, live)) {
+        if (latestHolds(live)) {
             capture = *latestOf(rec_.data.owner.s);
         } else if (!roomForCopy()) {
             return Status::SdFull;

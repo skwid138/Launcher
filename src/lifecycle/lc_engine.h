@@ -123,7 +123,7 @@ private:
     const GenRef *latestOf(const char *app) const;
     void setLatest(const AppId &app, const GenRef &gen);
     uint32_t reserveGeneration(const char *app);
-    bool latestHolds(const AppId &app, const Digest &live);
+    bool latestHolds(const Digest &live);
     bool roomForCopy();
     bool dataAsChosen();
     Status slotHolds(const AppId &app, const Digest &image, uint32_t size);

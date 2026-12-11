@@ -635,6 +635,45 @@ static void test_every_field_of_the_data_shape_is_checked() {
     CHECK(lib.verifyGeneration("alpha", g, w.layout.data, gen) == Status::StateIncompatible);
 }
 
+// ---------------------------------------------------------------- state formats of saved copies
+
+// After a release changes the state format, a copy in the old format may hold the same bytes, but
+// it can't be restored into the new one: save must write a copy in the current format.
+static void test_save_never_counts_a_copy_in_an_older_format() {
+    World w;
+    adopt(w, "alpha");
+    w.setData(blank());
+    w.latest["alpha"] = blank();
+    w.initial = w.flash.mem;
+    const uint32_t g1 = saveNow(w);               // blank, in alpha-lfs-1
+    w.addPackage("alpha", 0x2123, "alpha-lfs-2"); // the same image, a new state format
+    CHECK(switchTo(w, "alpha", Choice::Fresh) == Status::Ok);
+    const uint32_t g2 = saveNow(w);
+    CHECK(g2 != g1);
+    Library lib(w.sd, w.hasher);
+    Generation g;
+    CHECK(
+        lib.verifyGeneration("alpha", g2, w.layout.data, g) == Status::Ok && g.format.equals("alpha-lfs-2")
+    );
+}
+
+// The same for a switch: the capture of the outgoing data is a copy in its current format, so
+// "restore latest" finds it afterwards.
+static void test_a_copy_in_an_older_format_is_not_reused_as_the_capture() {
+    World w;
+    adopt(w, "alpha");
+    w.setData(blank());
+    w.latest["alpha"] = blank();
+    w.initial = w.flash.mem;
+    saveNow(w);
+    w.addPackage("alpha", 0x2123, "alpha-lfs-2");
+    CHECK(switchTo(w, "alpha", Choice::Fresh) == Status::Ok);
+    CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::Ok);
+    w.latest["bravo"] = blank();
+    CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
+    CHECK(w.data() == blank());
+}
+
 #define LC_REVIEW_TESTS                                                                                      \
     T(test_a_record_older_than_the_card_never_overwrites_a_copy),                                            \
         T(test_two_records_sharing_a_card_never_overwrite_each_others_copies),                               \
@@ -657,4 +696,6 @@ static void test_every_field_of_the_data_shape_is_checked() {
         T(test_a_capture_swapped_across_the_barrier_is_taken_again),                                         \
         T(test_prune_counts_only_verified_copies), T(test_latest_marks_survive_more_apps_than_slots),        \
         T(test_a_copy_filed_under_another_app_or_number_is_refused),                                         \
-        T(test_every_field_of_the_data_shape_is_checked),
+        T(test_every_field_of_the_data_shape_is_checked),                                                    \
+        T(test_save_never_counts_a_copy_in_an_older_format),                                                 \
+        T(test_a_copy_in_an_older_format_is_not_reused_as_the_capture),
