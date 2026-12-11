@@ -674,6 +674,254 @@ static void test_a_copy_in_an_older_format_is_not_reused_as_the_capture() {
     CHECK(w.data() == blank());
 }
 
+// ---------------------------------------------------------------- second mutation pass
+
+namespace {
+class VecSource : public ByteSource {
+public:
+    explicit VecSource(const std::vector<uint8_t> &v) : v_(v) {}
+    bool get(uint8_t *d, size_t n) override {
+        if (at_ + n > v_.size()) return false;
+        std::memcpy(d, v_.data() + at_, n);
+        at_ += n;
+        return true;
+    }
+
+private:
+    const std::vector<uint8_t> &v_;
+    size_t at_ = 0;
+};
+
+std::vector<uint8_t> recordSector(World &w, uint32_t i) {
+    auto at = w.flash.mem.begin() + kRec + i * 0x1000;
+    return std::vector<uint8_t>(at, at + 0x1000);
+}
+
+void putRecordSector(World &w, uint32_t i, const std::vector<uint8_t> &s) {
+    std::copy(s.begin(), s.end(), w.flash.mem.begin() + kRec + i * 0x1000);
+}
+} // namespace
+
+// The store itself never writes over a copy, whatever number it is handed: a file or a sidecar
+// already there keeps the number.
+static void test_the_store_refuses_a_number_already_on_the_card() {
+    World w;
+    adopt(w, "alpha");
+    const uint32_t g = saveNow(w);
+    const auto bin = w.sd.files[genFile("alpha", g, ".bin")];
+    const auto side = w.sd.files[genFile("alpha", g, ".json")];
+    const auto other = pattern(4242, kDataSize);
+    Digest d;
+    w.hasher.begin();
+    w.hasher.update(other.data(), other.size());
+    CHECK(w.hasher.finish(d));
+    Format f;
+    f.set("alpha-lfs-1");
+    Library lib(w.sd, w.hasher);
+    VecSource src(other);
+    CHECK(lib.writeGeneration("alpha", g, f, w.layout.data, src, d, w.session) == Status::CaptureFailed);
+    CHECK(w.sd.files[genFile("alpha", g, ".bin")] == bin && w.sd.files[genFile("alpha", g, ".json")] == side);
+    w.sd.files.erase(genFile("alpha", g, ".bin"));
+    VecSource again(other);
+    CHECK(lib.writeGeneration("alpha", g, f, w.layout.data, again, d, w.session) == Status::CaptureFailed);
+    CHECK(!w.sd.files.count(genFile("alpha", g, ".bin")));
+}
+
+// Resumed on a card that filled up after the switch was recorded, the capture stops as "full"
+// before writing anything.
+static void test_a_card_that_filled_up_stops_the_capture_before_any_write() {
+    World w;
+    adopt(w, "alpha");
+    w.run("alpha", 2);
+    w.reboot();
+    bool reached = false;
+    for (long k = 0; k < 60 && !reached; ++k) {
+        World t = w;
+        if (!cutDuring(k, [&] { switchTo(t, "bravo", Choice::Fresh); })) break;
+        Record r = recordOf(t);
+        if (!(r.pending() && r.op.phase == Phase::Leaving && r.op.capture.gen == 0)) continue;
+        reached = true;
+        t.reboot();
+        const auto files = t.sd.files;
+        t.sd.free = int64_t(kDataSize); // less than a copy and its sidecar need
+        Engine e(t.flash, t.sd, t.hasher, t.check, t.layout, t.session);
+        e.load();
+        CHECK(e.resume() == Status::SdFull);
+        CHECK(t.sd.files == files);
+    }
+    CHECK(reached);
+}
+
+// A ring with no valid copy is blank only if every byte of every copy is erased: a sector erased
+// only at its start is a damaged record, and setup must not start over it.
+static void test_a_sector_erased_only_at_its_start_is_not_blank() {
+    World w;
+    w.flash.mem[kRec + 0x1000 + 100] = 0x00; // sector 1; sector 0 (where a first write goes) erased
+    RecordStore st(w.flash, w.hasher, kRec, 4, kFp);
+    Record r;
+    CHECK(st.load(r) == RecordLoad::Corrupt);
+}
+
+// Two different copies with one sequence number (a write retried after a read-back that failed,
+// then read fine) don't make a newer valid copy ambiguous.
+static void test_an_older_pair_with_one_number_does_not_hide_a_newer_copy() {
+    World w, other;
+    Record r;
+    RecordStore a(w.flash, w.hasher, kRec, 4, kFp);
+    CHECK(a.load(r) == RecordLoad::Blank);
+    Record r1 = sampleRecord();
+    CHECK(a.store(r1)); // seq 1 in sector 0
+    Record r2 = r1;
+    r2.nextGen = 99;
+    CHECK(a.store(r2)); // seq 2 in sector 1
+    RecordStore b(other.flash, other.hasher, kRec, 4, kFp);
+    CHECK(b.load(r) == RecordLoad::Blank);
+    Record r1b = sampleRecord();
+    r1b.nextGen = 55;
+    CHECK(b.store(r1b)); // seq 1 with other content
+    const auto newest = recordSector(w, 1);
+    putRecordSector(w, 1, recordSector(other, 0));
+    putRecordSector(w, 2, newest);
+    RecordStore c(w.flash, w.hasher, kRec, 4, kFp);
+    Record got;
+    CHECK(c.load(got) == RecordLoad::Ok);
+    CHECK_EQ(got.seq, 2u);
+    CHECK_EQ(got.nextGen, 99u);
+}
+
+// Bytes after the last field make a copy invalid, even under a matching hash.
+static void test_a_copy_with_bytes_after_its_fields_is_refused() {
+    World w;
+    Record r;
+    RecordStore st(w.flash, w.hasher, kRec, 4, kFp);
+    CHECK(st.load(r) == RecordLoad::Blank);
+    Record r1 = sampleRecord();
+    CHECK(st.store(r1));
+    Record r2 = r1;
+    r2.nextGen = 99;
+    CHECK(st.store(r2)); // seq 2 in sector 1
+    auto s = recordSector(w, 1);
+    const size_t payload = size_t(s[6] | s[7] << 8);
+    std::vector<uint8_t> grown(s.begin(), s.begin() + 12 + payload); // header (12 bytes) and fields
+    grown.push_back(0x00);
+    grown[6] = uint8_t(payload + 1);
+    grown[7] = uint8_t((payload + 1) >> 8);
+    Digest d;
+    w.hasher.begin();
+    w.hasher.update(grown.data(), grown.size());
+    CHECK(w.hasher.finish(d));
+    grown.insert(grown.end(), d.b, d.b + 32);
+    grown.resize(0x1000, 0xFF);
+    putRecordSector(w, 1, grown);
+    RecordStore again(w.flash, w.hasher, kRec, 4, kFp);
+    Record got;
+    CHECK(again.load(got) == RecordLoad::Ok);
+    CHECK_EQ(got.seq, 1u);
+}
+
+// A slot whose header has bits the package's header lacks is not the recorded image, even when
+// everything after the header matches: a disable only ever clears bits.
+static void test_a_header_with_bits_the_package_lacks_is_not_the_recorded_app() {
+    World w;
+    adopt(w, "alpha");
+    const auto &img = w.pkgs["alpha"].image;
+    size_t i = 1;
+    while (i < 16 && img[i] == 0xFF) ++i;
+    CHECK(i < 16);
+    w.flash.mem[kApp + i] = 0xFF;
+    w.initial = w.flash.mem;
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    uint32_t gen = 0;
+    CHECK(e.save(gen) == Status::OwnerUnknown);
+}
+
+// The outgoing image left enabled by an interrupted abort is disabled before anything in the
+// Captured phase can fail.
+static void test_captured_disables_the_outgoing_image_before_anything_else() {
+    bool reached = false;
+    for (long k = 0; k < 400 && !reached; ++k) {
+        World w;
+        adopt(w, "alpha");
+        w.run("alpha", 2);
+        w.reboot();
+        {
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            e.load();
+            CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
+        }
+        w.reboot();
+        if (!cutDuring(k, [&] {
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                e.load();
+                e.abort();
+            }))
+            break;
+        w.reboot();
+        Record r = recordOf(w);
+        if (!(r.pending() && r.op.phase == Phase::Captured && gateOf(w, "alpha") == Engine::Gate::Enabled))
+            continue;
+        reached = true;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        w.hasher.failAfter = 0; // the first hash after loading fails
+        CHECK(e.resume() == Status::FlashError);
+        w.hasher.failAfter = -1;
+        CHECK(gateOf(w, "alpha") == Engine::Gate::Disabled);
+    }
+    CHECK(reached);
+}
+
+// Data changed between Writing and Enabling (a later boot) is written again before the image is
+// enabled.
+static void test_data_changed_before_enabling_is_written_again() {
+    World w;
+    adopt(w, "alpha");
+    saveNow(w);
+    w.reboot();
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        e.onEnable([](const char *, void *) { return false; }, nullptr);
+        CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::PrepareFailed);
+    }
+    CHECK(recordOf(w).op.phase == Phase::Enabling);
+    w.flash.mem[kData + 5] = 0x00; // changed outside the engine
+    w.reboot();
+    CHECK(drive(w, [](Engine &e) { return e.resume(); }) == Status::Ok);
+    CHECK(w.slotApp() == "bravo" && w.data() == blank() && launchable(w));
+}
+
+// With every mark taken, the capture for a switch never evicts the target's mark: after an
+// abort, "restore latest" still finds the target's copy.
+static void test_a_full_mark_table_keeps_the_targets_mark_through_an_abort() {
+    World w;
+    for (int i = 0; i < 10; ++i)
+        w.addPackage("app" + std::to_string(i), 0x1100 + i, "fmt-" + std::to_string(i));
+    w.initial = w.flash.mem;
+    adopt(w, "alpha");
+    for (int i = 0; i < 10; ++i) {
+        std::string app = "app" + std::to_string(i);
+        CHECK(switchTo(w, app.c_str(), Choice::Fresh) == Status::Ok);
+        w.latest[app] = blank();
+        w.run(app, 1);
+    }
+    w.reboot();
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        CHECK(e.beginSwitch({"app8", Choice::Restore, 0}) == Status::NeedsReboot);
+    }
+    w.reboot();
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        CHECK(e.abort() == Status::Ok);
+    }
+    CHECK(switchTo(w, "app8", Choice::Restore) == Status::Ok);
+    CHECK(w.data() == w.latest["app8"]);
+}
+
 #define LC_REVIEW_TESTS                                                                                      \
     T(test_a_record_older_than_the_card_never_overwrites_a_copy),                                            \
         T(test_two_records_sharing_a_card_never_overwrite_each_others_copies),                               \
@@ -698,4 +946,13 @@ static void test_a_copy_in_an_older_format_is_not_reused_as_the_capture() {
         T(test_a_copy_filed_under_another_app_or_number_is_refused),                                         \
         T(test_every_field_of_the_data_shape_is_checked),                                                    \
         T(test_save_never_counts_a_copy_in_an_older_format),                                                 \
-        T(test_a_copy_in_an_older_format_is_not_reused_as_the_capture),
+        T(test_a_copy_in_an_older_format_is_not_reused_as_the_capture),                                      \
+        T(test_the_store_refuses_a_number_already_on_the_card),                                              \
+        T(test_a_card_that_filled_up_stops_the_capture_before_any_write),                                    \
+        T(test_a_sector_erased_only_at_its_start_is_not_blank),                                              \
+        T(test_an_older_pair_with_one_number_does_not_hide_a_newer_copy),                                    \
+        T(test_a_copy_with_bytes_after_its_fields_is_refused),                                               \
+        T(test_a_header_with_bits_the_package_lacks_is_not_the_recorded_app),                                \
+        T(test_captured_disables_the_outgoing_image_before_anything_else),                                   \
+        T(test_data_changed_before_enabling_is_written_again),                                               \
+        T(test_a_full_mark_table_keeps_the_targets_mark_through_an_abort),
