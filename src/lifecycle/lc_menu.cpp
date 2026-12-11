@@ -1,0 +1,267 @@
+// Managed fixed-slot lifecycle: the owner's menu. Every action is an explicit owner choice;
+// destructive or lossy ones ask for confirmation. With an operation pending this is the
+// recovery screen, and nothing auto-launches until it is resolved. Which choices appear is
+// decided in lc_choices (host-tested); this file only draws them.
+#if defined(LAUNCHER_LIFECYCLE)
+#include "app_registry.h"
+#include "display.h"
+#include "idf/launcher_platform.h"
+#include "lc_choices.h"
+#include "lc_device.h"
+#include "lc_guard.h"
+#include <SD.h>
+#include <esp_sleep.h>
+#include <globals.h>
+#include <vector>
+
+using namespace lc;
+
+namespace {
+void none() {}
+
+// Shows `labels` and returns the index chosen, or -1 (Esc).
+int pick(const std::vector<String> &labels) {
+    std::vector<Option> opts;
+    for (const String &l : labels) opts.push_back({l, none});
+    return loopOptions(opts);
+}
+
+bool confirm(const String &question) {
+    displayRedStripe(question);
+    return pick({"Confirm", "Cancel"}) == 0;
+}
+
+std::vector<String> packages() {
+    struct V : Storage::NameVisitor {
+        std::vector<String> names;
+        void visit(const char *name) override {
+            const char *slash = std::strrchr(name, '/');
+            const char *base = slash ? slash + 1 : name;
+            if (validAppId(base)) names.push_back(base);
+        }
+    } v;
+    deviceStorage().list("/lc/pkg", v);
+    return v.names;
+}
+
+// The copy numbers on the card; the engine verifies the one chosen.
+std::vector<uint32_t> copies(const char *app) {
+    Library lib(deviceStorage(), deviceHasher());
+    std::vector<uint32_t> out;
+    lib.listGenerations(app, out);
+    return out;
+}
+
+// The durability barrier needs Launcher to run again in a new boot. esp_restart() would boot
+// otadata's app (the resident, while the guest is disabled), so use a deep-sleep timer wake,
+// which the keyboot sends to Launcher unless DDLB or a Launcher key is configured; otherwise the
+// owner power-cycles the device. Whether either removes the card's power is unknown.
+void rebootToLauncher() {
+    if (!DDLB && LauncherOnKey <= 0) {
+        displayRedStripe("Restarting to check the copy");
+        launcherDelayMs(800);
+        SDM.end();
+        esp_sleep_enable_timer_wakeup(500 * 1000);
+        esp_deep_sleep_start();
+    }
+    displayError("Unplug USB, switch off, then on", true);
+}
+
+// Launcher's own registry names the slot's tile; after a switch it would still show the previous
+// app's name and backup links. Rewrite it from the record (Launcher's NVS, not lifecycle state).
+void syncRegistry() {
+    Engine *e = deviceEngine();
+    ManagedLayout layout;
+    if (!e || deviceLayout(layout) != LayoutState::Managed || e->load() != RecordLoad::Ok) return;
+    const Record &r = e->record();
+    if (r.slot.state != SlotState::Installed) return;
+    Manifest m;
+    Library lib(deviceStorage(), deviceHasher());
+    LauncherAppMetadata app;
+    app.label = layout.app.label;
+    app.name = lib.loadManifest(r.slot.app.s, m) == Status::Ok ? String(m.name) : String(r.slot.app.s);
+    app.spiffsLabel = layout.data.label;
+    launcherRemoveAppMetadata(layout.app.label);
+    launcherSaveAppMetadata(app);
+}
+
+void report(Status s) {
+    refreshFence();
+    if (s == Status::Ok) {
+        syncRegistry();
+        displayMsg("Done", true);
+    } else if (s == Status::NeedsReboot) {
+        rebootToLauncher();
+    } else {
+        displayError(statusText(s), true);
+    }
+}
+
+void chooseAndSwitch(Engine &e) {
+    std::vector<String> pkgs = packages();
+    if (pkgs.empty()) {
+        displayError("No packages in /lc/pkg", true);
+        return;
+    }
+    int i = pick(pkgs);
+    if (i < 0) return;
+    const String app = pkgs[i];
+    std::vector<SwitchOption> opts = switchOptions(e.record(), app.c_str(), copies(app.c_str()));
+    std::vector<String> labels;
+    for (const SwitchOption &o : opts) labels.push_back(o.label);
+    i = pick(labels);
+    if (i < 0) return;
+    if (opts[i].choice == Choice::Fresh && !confirm(app + ": empty data?")) return;
+    e.load();
+    displayRedStripe("Switching to " + app + "...");
+    report(e.beginSwitch({app.c_str(), opts[i].choice, opts[i].gen}));
+}
+
+void pendingMenu(Engine &e) {
+    const Record &r = e.record();
+    const String target = r.op.target.s;
+    const String outgoing = r.op.outgoing.empty() ? String("slot empty") : String(r.op.outgoing.s);
+    std::vector<PendingAction> actions = pendingActions(r, deviceStorage().present());
+    std::vector<String> labels;
+    for (PendingAction a : actions) {
+        switch (a) {
+            case PendingAction::Resume: labels.push_back("Resume switch to " + target); break;
+            case PendingAction::Abort: labels.push_back("Abort, keep " + outgoing); break;
+            case PendingAction::OtherCopy: labels.push_back("Use another saved copy"); break;
+            case PendingAction::Fresh: labels.push_back("Start fresh (lose data)"); break;
+            case PendingAction::Discard: labels.push_back("Free the slot"); break;
+            case PendingAction::Leave: labels.push_back("Leave it for now"); break;
+        }
+    }
+    displayRedStripe("Switch pending: " + target);
+    int i = pick(labels);
+    if (i < 0) return;
+    switch (actions[i]) {
+        case PendingAction::Resume: report(e.resume()); break;
+        case PendingAction::Abort: report(e.abort()); break;
+        case PendingAction::OtherCopy: {
+            std::vector<uint32_t> nums = copies(target.c_str());
+            std::vector<String> l;
+            char buf[16];
+            for (size_t k = nums.size(); k-- > 0;) {
+                std::snprintf(buf, sizeof buf, "Copy %08lx", (unsigned long)nums[k]);
+                l.push_back(buf);
+            }
+            int c = pick(l);
+            if (c >= 0 && confirm("Lose the pinned copy?"))
+                report(e.recover(Choice::Restore, nums[nums.size() - 1 - c]));
+            break;
+        }
+        case PendingAction::Fresh:
+            if (confirm(target + ": empty data?")) report(e.recover(Choice::Fresh, 0));
+            break;
+        case PendingAction::Discard:
+            if (confirm("Free the slot? Saved copies stay")) report(e.discard());
+            break;
+        case PendingAction::Leave: break;
+    }
+}
+
+void setupMenu(Engine &e) {
+    std::vector<String> pkgs = packages();
+    std::vector<String> labels;
+    for (const String &p : pkgs) labels.push_back("Adopt as " + p);
+    labels.push_back("Start empty");
+    displayRedStripe("Managed slots: set up");
+    int i = pick(labels);
+    if (i < 0) return;
+    if (size_t(i) < pkgs.size()) {
+        if (!confirm("Slot data belongs to " + pkgs[i] + "?")) return;
+        Status s = e.adopt(pkgs[i].c_str());
+        if (s == Status::Ok) bondsOwnedBy(pkgs[i].c_str()); // its bonds in the store are its own
+        report(s);
+    } else if (confirm("Discard slot app and data?")) {
+        report(e.discard());
+    }
+}
+} // namespace
+
+bool lcMenuAvailable() { return fence().mode != FenceMode::Unmanaged; }
+
+bool lcBootNeedsOwner() {
+    const FenceState &f = fence();
+    return f.mode != FenceMode::Unmanaged && (f.mode != FenceMode::Managed || f.pending || f.needsSetup);
+}
+
+void lcShowMenu() {
+    refreshFence();
+    ManagedLayout layout;
+    LayoutState state = deviceLayout(layout);
+    if (state == LayoutState::Unmanaged) {
+        displayError("No managed layout", true);
+        return;
+    }
+    Engine *e = deviceEngine();
+    if (state != LayoutState::Managed || !e) {
+        displayError("Layout mismatch: host recovery", true);
+        return;
+    }
+    RecordLoad rl = e->load();
+    if (rl == RecordLoad::Blank) return setupMenu(*e);
+    if (rl != RecordLoad::Ok) {
+        displayError(
+            String(statusText(
+                rl == RecordLoad::Ambiguous ? Status::RecordAmbiguous
+                : rl == RecordLoad::Foreign ? Status::LayoutMismatch
+                                            : Status::RecordCorrupt
+            )) + ": host recovery",
+            true
+        );
+        return;
+    }
+    if (e->record().pending()) return pendingMenu(*e);
+
+    const Record &r = e->record();
+    enum Item { Launch, Save, Switch, Prune, Discard };
+    std::vector<Item> items;
+    std::vector<String> labels;
+    if (e->launchAllowed()) {
+        items.push_back(Launch);
+        labels.push_back("Launch " + String(r.slot.app.s));
+    }
+    if (r.data.state == DataState::Owned) {
+        items.push_back(Save);
+        labels.push_back("Save " + String(r.data.owner.s) + " data");
+    }
+    items.push_back(Switch);
+    labels.push_back("Switch app");
+    items.push_back(Prune);
+    labels.push_back("Remove old copies");
+    items.push_back(Discard);
+    labels.push_back("Free the slot");
+    String head = r.slot.state == SlotState::Installed ? String(r.slot.app.s) : String("-");
+    head += " / data: ";
+    head += r.data.state == DataState::Owned ? String(r.data.owner.s) : String("free");
+    displayRedStripe(head);
+    int i = pick(labels);
+    if (i < 0) return;
+    switch (items[i]) {
+        case Launch: launcherBootAppByLabel(layout.app.label); break;
+        case Save: {
+            uint32_t gen = 0;
+            displayRedStripe("Saving...");
+            report(e->save(gen));
+            break;
+        }
+        case Switch: chooseAndSwitch(*e); break;
+        case Prune: {
+            size_t total = 0;
+            for (const String &p : packages()) {
+                size_t n = 0;
+                if (e->prune(p.c_str(), 2, n) == Status::Ok) total += n;
+            }
+            displayMsg("Removed " + String(int(total)), true);
+            break;
+        }
+        case Discard:
+            if (confirm("Unsaved data will be lost")) report(e->discard());
+            break;
+    }
+}
+
+#endif

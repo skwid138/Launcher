@@ -189,6 +189,8 @@ JsonDocument settings;
 std::vector<Option> options;
 
 #include "app_registry.h"
+#include "lifecycle/lc_device.h"
+#include "lifecycle/lc_guard.h"
 #include "massStorage.h"
 #include "mykeyboard.h"
 #include "onlineLauncher.h"
@@ -316,6 +318,9 @@ void setup() {
     // Set Brightness to the value stored in NVS, or default if not set
     _setBrightness(bright);
 
+    // Managed slots: read the table and the record before anything can write flash or boot.
+    lcFenceInit();
+
     // Performs the verification when Launcher is installed through OTA
     partitionCrawler();
     RAM_LOG("after-partitionCrawler");
@@ -367,6 +372,11 @@ void setup() {
     int j = 0;
     LongPress = true;
     RAM_LOG("before-bootscreen");
+    // A pending switch, setup or an unusable record: the owner decides before any countdown.
+    if (lcBootNeedsOwner()) {
+        lcShowMenu();
+        goto Launcher;
+    }
     while (launcherMillis() < i + (1000 + bootToApp * bootTimer * 1000)) { // increased from 2500 to 5000
         initDisplay();                                                     // Inicia o display
 
@@ -533,6 +543,8 @@ void loop() {
              ALCOLOR}
         );
     }
+
+    if (lcMenuAvailable()) menuItems.push_back({"LC", "Managed slots", [=]() { lcShowMenu(); }});
 
     menuItems.push_back(
         // Add power off option for devices that are not easy to turn off
