@@ -16,5 +16,5 @@ trap 'rm -rf "$work"' EXIT
 cp -R "$here/fakes/." "$work/"
 cp "$tree/src/backup_manager.cpp" "$tree/src/backup_manager.h" "$work/"
 c++ -std=c++17 -O1 -g -fsanitize=address,undefined -DARDUINO=1 -DARDUINOJSON_ENABLE_PROGMEM=0 \
-  -I"$work" -I"$aj" "$work/backup_manager.cpp" "$here/test_backup.cpp" -o "$work/test_backup" || exit 2
+  -I"$work" -I"$aj" -I"$tree/src" "$work/backup_manager.cpp" "$here/test_backup.cpp" -o "$work/test_backup" || exit 2
 "$work/test_backup"

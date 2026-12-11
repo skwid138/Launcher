@@ -5,6 +5,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "launcher_platform.h"
+#include "lifecycle/lc_guard.h"
 #include "partition_table_model.h"
 #include <Arduino.h>
 #include <algorithm>
@@ -389,6 +390,12 @@ bool launcherRawUpdateBegin(uint32_t address, size_t partitionSize, size_t image
         setError(LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT);
         return false;
     }
+    // Every SD, OTA, web and serial install starts here: nothing writes a managed or protected
+    // range behind the lifecycle record.
+    if (!lcAllowRangeWrite(address, partitionSize, "install")) {
+        setError(LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT);
+        return false;
+    }
 
     ctx.running = true;
     ctx.error = LAUNCHER_UPDATE_ERROR_OK;
@@ -401,7 +408,7 @@ size_t launcherRawUpdateWrite(const uint8_t *data, size_t len) { return launcher
 
 bool launcherRawErase(uint32_t address, size_t size) {
     ctx.error = LAUNCHER_UPDATE_ERROR_OK;
-    if (!validRawRange(address, size)) {
+    if (!validRawRange(address, size) || !lcAllowRangeWrite(address, size, "erase")) {
         ctx.error = LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT;
         return false;
     }
@@ -424,6 +431,10 @@ bool launcherUpdateErasePartition(const esp_partition_t *partition) {
         ctx.error = LAUNCHER_UPDATE_ERROR_NO_PARTITION;
         return false;
     }
+    if (!lcAllowRangeWrite(partition->address, partition->size, "erase partition")) {
+        ctx.error = LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT;
+        return false;
+    }
 
     esp_err_t err = esp_partition_erase_range(partition, 0, partition->size);
     if (err != ESP_OK) {
@@ -439,6 +450,10 @@ bool launcherUpdateCopyPartition(
     ctx.error = LAUNCHER_UPDATE_ERROR_OK;
     if (!source || !destination) {
         ctx.error = LAUNCHER_UPDATE_ERROR_NO_PARTITION;
+        return false;
+    }
+    if (!lcAllowRangeWrite(destination->address, destination->size, "copy partition")) {
+        ctx.error = LAUNCHER_UPDATE_ERROR_BAD_ARGUMENT;
         return false;
     }
 

@@ -6,6 +6,7 @@
 #include "idf/idf_update.h"
 #include "idf/launcher_platform.h"
 #include "install_shared.h"
+#include "lifecycle/lc_guard.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
 #include "partition_install_layout.h"
@@ -91,6 +92,11 @@ bool setupSdCard() {
 ** Description:   delete file or folder
 ***************************************************************************************/
 bool deleteFromSd(const String &path) {
+    // Saved generations are removed only by the lifecycle's own prune.
+    if (!lcAllowSdPathChange(path.c_str(), "delete")) {
+        displayError(LC_REFUSED_STATE);
+        return false;
+    }
     File dir = SDM.open(path);
     if (!dir.isDirectory()) { return SDM.remove(path.c_str()); }
 
@@ -102,8 +108,10 @@ bool deleteFromSd(const String &path) {
     while (fullPath != "") {
         if (isDir) {
             success &= deleteFromSd(fullPath);
-        } else {
+        } else if (lcAllowSdPathChange(fullPath.c_str(), "delete")) {
             success &= SDM.remove(fullPath.c_str());
+        } else {
+            success = false;
         }
         yield(); // large folders can take long enough to trip the task watchdog
         fullPath = dir.getNextFileName(&isDir);
@@ -122,13 +130,18 @@ bool deleteFromSd(const String &path) {
 bool renameFile(const String &path, const String &filename) {
     String newName = keyboard(filename, 76, "Type the new Name:");
     if (newName == "" || newName == String(KEY_ESCAPE) || newName == filename) { return false; }
+    String newPath = path.substring(0, path.lastIndexOf('/')) + "/" + newName;
+    if (!lcAllowSdPathChange(path.c_str(), "rename") || !lcAllowSdPathChange(newPath.c_str(), "rename")) {
+        displayError(LC_REFUSED_STATE);
+        return false;
+    }
     if (!setupSdCard()) {
         // Serial.println("Falha ao inicializar o cartão SD");
         return false;
     }
 
     // Rename the file of folder
-    if (SDM.rename(path, path.substring(0, path.lastIndexOf('/')) + "/" + newName)) {
+    if (SDM.rename(path, newPath)) {
         // Serial.println("Renamed from " + filename + " to " + newName);
         return true;
     } else {
@@ -167,6 +180,12 @@ bool pasteFile(const String &path) {
     const size_t bufferSize = 2048 * 2; // Ajuste conforme necessário para otimizar a performance
     uint8_t buffer[bufferSize];
 
+    String destPath = path + "/" + fileToCopy.substring(fileToCopy.lastIndexOf('/') + 1);
+    if (!lcAllowSdPathChange(destPath.c_str(), "paste")) {
+        displayError(LC_REFUSED_STATE);
+        return false;
+    }
+
     // Abrir o arquivo original
     File sourceFile = SDM.open(fileToCopy, FILE_READ);
     if (!sourceFile) {
@@ -175,8 +194,7 @@ bool pasteFile(const String &path) {
     }
 
     // Criar o arquivo de destino
-    File destFile =
-        SDM.open(path + "/" + fileToCopy.substring(fileToCopy.lastIndexOf('/') + 1), FILE_WRITE, true);
+    File destFile = SDM.open(destPath, FILE_WRITE, true);
     if (!destFile) {
         // Serial.println("Falha ao criar o arquivo de destino");
         sourceFile.close();
@@ -943,6 +961,11 @@ String sdFirmwareUpdateTarget(const String &path) {
 ** Description:   this function analyse the .bin and calls installFromSdDynamic
 ***************************************************************************************/
 void updateFromSD(const String &path, const String &updateLabel) {
+    // Stock installs would write the fixed slots or the table behind the record.
+    if (!lcAllowInstall("sd install")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return;
+    }
     uint32_t app_size = 0;
     uint32_t app_offset = 0;
     std::vector<LauncherInstallDataPartition> dataPartitions;
