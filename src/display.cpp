@@ -357,7 +357,8 @@ void initDisplay(bool doAll) {
     tft->setTextColor(FGCOLOR);
 
     // Looked up on full redraws only: it reads the partition table and several NVS keys per app,
-    // which every boot screen frame repeated, and it cannot change while the boot screen is up.
+    // which every boot screen frame repeated. Nothing on the boot screen changes it; only a serial
+    // console partition command could, and then just the name shown here is stale.
     static String bootAppName;
     if (doAll) bootAppName = launcherSelectedBootAppName();
     String selectedAppName = bootAppName;
