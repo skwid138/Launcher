@@ -374,8 +374,11 @@ void setup() {
     // Draw the boot screen, with its app shortcut cards, only once keys are read: until then a
     // press can be lost (the Cardputer ADV's keypad set-up flushes earlier ones, and some boards
     // start their keyboard or touch in _late_setup_gpio()). The fill clears anything the set-up
-    // drew and applies the colours from config.conf.
+    // drew and applies the colours from config.conf. Headless boards keep what they drew: they
+    // have no boot screen (initDisplay() is empty), and some draw their own start screen.
+#ifndef HEADLESS
     tft->fillScreen(BGCOLOR);
+#endif
     initDisplay(true);
     RAM_LOG("after-first-display");
 
