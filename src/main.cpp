@@ -1,5 +1,6 @@
 #include <globals.h>
 
+#include "boot_shortcut.h"
 #include "display.h"
 #include "esp_ota_ops.h"
 #include "idf/idf_wifi.h"
@@ -80,6 +81,10 @@ TaskHandle_t xHandle;
 void launcherInputLockInit();
 void launcherInputLock();
 void launcherInputUnlock();
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+// Holds a digit shortcut typed on the boot screen until setup() reads it, see boot_shortcut.h.
+static LauncherBootShortcutLatch bootShortcutLatch;
+#endif
 
 void __attribute__((weak)) taskInputHandler(void *parameter) {
     auto timer = launcherMillis();
@@ -93,6 +98,10 @@ void __attribute__((weak)) taskInputHandler(void *parameter) {
             // half-written KeyStroke. It replaces the old vTaskSuspend() scheme, which could
             // freeze this task inside the allocator and deadlock loopTask - see mykeyboard.h.
             launcherInputLock();
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+            // An unread keystroke is cleared below; keep it first if it boots an app.
+            bootShortcutLatch.save(KeyStroke.enter, KeyStroke.word);
+#endif
 #ifdef E_PAPER_DISPLAY
             // Keep button flags the UI has not consumed yet instead of wiping them every
             // cycle, so a tap landing while loopTask is blocked in a panel refresh is still
@@ -307,8 +316,6 @@ void setup() {
         tftWidth = displayConfig.width;
     }
     tft->fillScreen(BGCOLOR);
-    initDisplay(true);
-    RAM_LOG("after-first-display");
 
     // Init post setup GPIO before SD Card initializes
     _post_setup_gpio();
@@ -326,6 +333,12 @@ void setup() {
     // Gets the config.conf from SD Card and fill out the settings JSON
     getConfigs();
     RAM_LOG("after-getConfigs");
+
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+    std::vector<LauncherAppMetadata> bootApps = launcherListInstalledApps();
+    // Before the input task starts, so a digit typed while it starts up is kept too.
+    bootShortcutLatch.arm(static_cast<int>(bootApps.size()));
+#endif
 
     launcherInputLockInit();
     xTaskCreate(
@@ -349,10 +362,6 @@ void setup() {
         &serialConsoleHandle
     );
 
-#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
-    std::vector<LauncherAppMetadata> bootApps = launcherListInstalledApps();
-#endif
-
 #if defined(USE_CARDKB2) && defined(CARDKB2_SDA) && defined(CARDKB2_SCL)
     if (sdcardMounted) launcherDelayMs(300);
     else launcherDelayMs(100);
@@ -361,6 +370,17 @@ void setup() {
 
     // Init any device specific hardware after TFT+SD+CardKb
     _late_setup_gpio();
+
+    // Draw the boot screen, with its app shortcut cards, only once keys are read: until then a
+    // press can be lost (the Cardputer ADV's keypad set-up flushes earlier ones, and some boards
+    // start their keyboard or touch in _late_setup_gpio()). The fill clears anything the set-up
+    // drew and applies the colours from config.conf. Headless boards keep what they drew: they
+    // have no boot screen (initDisplay() is empty), and some draw their own start screen.
+#ifndef HEADLESS
+    tft->fillScreen(BGCOLOR);
+#endif
+    initDisplay(true);
+    RAM_LOG("after-first-display");
 
     // Start Bootscreen timer
     int i = launcherMillis();
@@ -417,8 +437,13 @@ void setup() {
         }
 
 #if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+        // Digit shortcut: 1..9,0 boots straight into that slot's installed app. One the input
+        // task kept since the last frame comes first.
+        launcherInputLock();
         keyStroke key = _getKeyPress();
-        bool anyKeyTriggered = key.pressed && !key.enter;
+        int appIndex = bootShortcutLatch.take(key.enter, key.word);
+        launcherInputUnlock();
+        bool anyKeyTriggered = appIndex >= 0 || (key.pressed && !key.enter);
 #elif defined(HAS_1_BUTTON)
         bool anyKeyTriggered = check(EscPress);
 #elif defined(HAS_3_BUTTONS)
@@ -428,13 +453,6 @@ void setup() {
 #endif
         if (anyKeyTriggered) {
 #if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
-            // Digit shortcut: 1..9,0 boots straight into that slot's installed app.
-            int appIndex = -1;
-            if (!key.word.empty()) {
-                char digit = key.word[0];
-                if (digit >= '1' && digit <= '9') appIndex = digit - '1';
-                else if (digit == '0') appIndex = 9;
-            }
             if (appIndex >= 0 && appIndex < static_cast<int>(bootApps.size())) {
                 launcherBootAppByLabel(bootApps[appIndex].label.c_str());
                 goto Launcher;
@@ -456,6 +474,11 @@ void setup() {
 // If M5 or Enter button is pressed, continue from here
 Launcher:
     RAM_LOG("launcher-label");
+#if defined(HAS_KEYBOARD) || defined(USE_CARDKB2)
+    launcherInputLock();
+    bootShortcutLatch.arm(0); // boot screen shortcuts end here
+    launcherInputUnlock();
+#endif
     LongPress = false;
     tft->fillScreen(BGCOLOR);
     launcherConsoleFlush();
