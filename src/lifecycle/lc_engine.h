@@ -1,0 +1,176 @@
+// Managed fixed-slot lifecycle: the switching state machine.
+//
+// A switch replaces the managed slot's app with another package from the SD library:
+//
+//   Leaving   the operation is recorded; the outgoing image is disabled (its first 16 header
+//             bytes programmed to 0x00) BEFORE its data is captured, so it can't run and write
+//             after the capture; then the data slot's owner's live content is copied to a new
+//             generation and verified.
+//   Captured  durability barrier: the copy must be read back and verified again in a LATER boot
+//             session before anything overwrites its source.
+//   Writing   the slot and data are recorded in flux for the target; the image is written with
+//             its magic byte held at 0xFF (not bootable) and verified against the manifest's
+//             digest; the data is restored from the pinned generation, erased for an explicit
+//             fresh start, or kept (same app, same state format), and verified.
+//   Enabling  the record names the target as owner of both; the data is checked again, the
+//             magic byte is programmed 0xFF -> 0xE9 last, and the image must then pass the full
+//             digest and the bootloader's own check, or it is disabled again; then the
+//             operation is cleared.
+//
+// Image gate states (classify()), relative to an expected image (digest D, length L):
+//   Enabled   first byte 0xE9, SHA-256 of the slot's first L bytes = D, and the bootloader's own
+//             check passes. Never just "the first byte reads 0xE9": a torn erase of sector 0 can
+//             leave 0xE9 over garbage.
+//   Disabled  the first 16 header bytes all zero (magic, chip id and the hashed header all fail).
+//   Pending   first byte 0xFF and SHA-256 of (0xE9, slot bytes 1..L) = D: written, not bootable.
+//   Unknown   anything else; never trusted, never launched.
+//
+// Every step is idempotent from the record in force, so a power cut anywhere is resumed by
+// resume(). Nothing silently adopts or falls back: a missing or changed generation stops the
+// operation until the owner chooses (recover(), or discard() once the outgoing data is safe).
+// What this does not do: contain a firmware that writes flash outside its own data (admission
+// excludes known ones), capture NVS or volatile state, or prove SD durability beyond "read back
+// intact after a reboot".
+#ifndef LAUNCHER_LC_ENGINE_H
+#define LAUNCHER_LC_ENGINE_H
+
+#include "lc_layout.h"
+#include "lc_record.h"
+#include "lc_store.h"
+
+namespace lc {
+
+// Names the managed slots and the record placement; every record copy carries it, so a record
+// is never read under another layout. A persisted format (golden test in the host suite).
+Digest layoutFingerprint(Hasher &sha, const ManagedLayout &layout, bool &ok);
+
+class Engine {
+public:
+    // `session` identifies this boot; it must differ between boots.
+    Engine(
+        Flash &flash, Storage &sd, Hasher &sha, ImageCheck &check, const ManagedLayout &layout,
+        uint32_t session
+    );
+    Engine(const Engine &) = delete; // its fenced flash refers back to it
+    Engine &operator=(const Engine &) = delete;
+
+    RecordLoad load();
+    RecordLoad recordState() const { return state_; }
+    const Record &record() const { return rec_; }
+
+    // Owner decisions on a blank record (first provisioning). Never automatic.
+    // The slot's current image is the named package (by digest) and its data is that app's.
+    Status adopt(const char *app);
+    // Disables the slot's image and frees the slot and its data (no owner). Allowed on a blank
+    // record, with nothing pending, or once an operation is past its barrier (Writing,
+    // Enabling): the outgoing data is then already saved.
+    Status discard();
+
+    // A verified copy of the data owner's live data; `gen` receives its generation.
+    Status save(uint32_t &gen);
+
+    struct Request {
+        const char *app;
+        Choice choice;
+        uint32_t gen; // Choice::Restore: the generation, or 0 for the app's latest kept copy
+    };
+    Status beginSwitch(const Request &req);
+    Status resume();
+    // Only before anything in the slots was overwritten (Leaving, Captured): re-enables the
+    // outgoing image (from its package if it was disabled) and clears the operation.
+    Status abort();
+    // Writing phase only, when the pinned generation can't be used: the owner accepts its loss
+    // and chooses a deliberate fresh start or another verified generation.
+    Status recover(Choice choice, uint32_t gen);
+    // Removes verified generations of `app` beyond the newest `keep`, never the one holding its
+    // latest kept state, and the files of failed attempts (a copy without a sidecar); never
+    // with an operation pending.
+    Status prune(const char *app, size_t keep, size_t &removed);
+
+    // The managed app may boot now: valid record, nothing pending, the slot's app owns the data
+    // and its image classifies as Enabled.
+    bool launchAllowed();
+
+    enum class Gate : uint8_t { Enabled, Disabled, Pending, Unknown };
+    Gate classify(const Digest &image, uint32_t size);
+
+    // Called with the app about to become bootable, before its magic byte is programmed (and
+    // again on every retry). Launcher uses it to drop state it keys by slot rather than by app,
+    // such as NimBLE bonds, so nothing of the previous app reaches the next one. Returning false
+    // keeps the image held and the operation pending.
+    using EnableHook = bool (*)(const char *app, void *ctx);
+    void onEnable(EnableHook hook, void *ctx) {
+        hook_ = hook;
+        hookCtx_ = ctx;
+    }
+
+    // A switch passes Leaving, Captured, Writing and Enabling once, and can step back once (a
+    // lost capture: Captured -> Leaving; or an image to rewrite: Enabling -> Writing). Eight
+    // steps cover that with room to spare; past them the phases disagree with what flash reads
+    // back (a marginal cell): stop, rather than rewrite the slot in a loop.
+    static constexpr int kMaxPhaseSteps = 8;
+
+private:
+    Status ready() const;
+    Status advance();
+    Status leaving();
+    Status captured();
+    Status toWriting();
+    Status writing();
+    Status enabling();
+    bool commit();
+    bool needsSave() const;
+    const GenRef *latestOf(const char *app) const;
+    void setLatest(const AppId &app, const GenRef &gen);
+    uint32_t reserveGeneration(const char *app);
+    bool latestHolds(const AppId &app, const Digest &live);
+    bool roomForCopy();
+    bool dataAsChosen();
+    Status slotHolds(const AppId &app, const Digest &image, uint32_t size);
+
+    bool imageHead(uint8_t &head);
+    bool hashRange(uint32_t addr, uint32_t len, const uint8_t *header, size_t headerLen, Digest &out);
+    bool slotImageIs(const Digest &image, uint32_t size);
+    Status enableImage(const AppId &app, const Digest &image, uint32_t size);
+    bool eraseRange(uint32_t addr, uint32_t len);
+    bool allFF(uint32_t addr, uint32_t len);
+    Status disableImage();
+    Status writeImage(Manifest &m);
+    Status
+    packageFirstSector(const AppId &app, const Digest &image, uint32_t size, uint8_t *buf, uint32_t &n);
+    Status restoreHeader(const AppId &app, const Digest &image, uint32_t size);
+    Status checkPackage(const char *app, Manifest &m);
+    bool writable(uint32_t addr, uint32_t len) const;
+
+    class Fenced : public Flash {
+    public:
+        Fenced(Flash &f, const Engine &e) : f_(f), e_(e) {}
+        bool read(uint32_t a, void *b, size_t n) override { return f_.read(a, b, n); }
+        bool erase(uint32_t a, uint32_t n) override { return e_.writable(a, n) && f_.erase(a, n); }
+        bool program(uint32_t a, const void *b, size_t n) override {
+            return e_.writable(a, uint32_t(n)) && f_.program(a, b, n);
+        }
+
+    private:
+        Flash &f_;
+        const Engine &e_;
+    };
+
+    bool fingerprintOk_ = false; // set while constructing store_, so declared before it
+    Fenced flash_;
+    Storage &sd_;
+    Hasher &sha_;
+    ImageCheck &check_;
+    ManagedLayout layout_;
+    uint32_t session_;
+    RecordStore store_;
+    Library lib_;
+    Record rec_;
+    RecordLoad state_ = RecordLoad::ReadError;
+    EnableHook hook_ = nullptr;
+    void *hookCtx_ = nullptr;
+};
+
+} // namespace lc
+
+#endif
