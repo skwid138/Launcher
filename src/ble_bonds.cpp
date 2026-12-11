@@ -183,6 +183,28 @@ bool launcherBleBondsSwitchTo(const char *label) {
     return ok;
 }
 
+bool launcherBleBondsForget(const char *label) {
+    if (!label || !label[0]) return false;
+    lnvs::Handle store(kStoreNs, true);
+    if (!store) return false;
+    bool ok = true;
+    if (lnvs::getString(store.raw(), kOwnerKey, kMaxLabelLen) == label && !listBlobs(kLiveNs).empty()) {
+        lnvs::Handle live_ns;
+        if (!live_ns.open(kLiveNs, true)) return false;
+        if (nvs_erase_all(live_ns.raw()) != ESP_OK) ok = fail("forget", 0);
+        if (!live_ns.commit()) ok = false;
+    }
+    int slot = findSlot(store.raw(), label, false);
+    if (slot >= 0) clearSlot(store.raw(), slot, listBlobs(kStoreNs));
+    if (!store.commit()) ok = false;
+    return ok;
+}
+
+bool launcherBleBondsSwitchToNewInstall(const char *label) {
+    bool forgot = launcherBleBondsForget(label);
+    return launcherBleBondsSwitchTo(label) && forgot;
+}
+
 bool launcherBleBondsEraseAll() {
     bool live = lnvs::eraseNamespace(kLiveNs);
     bool stash = lnvs::eraseNamespace(kStoreNs);

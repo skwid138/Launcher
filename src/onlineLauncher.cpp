@@ -648,7 +648,13 @@ bool installFirmwareDynamic(
         // Not an SD path: "ota::/" keeps it apart from SD installs of a file with the same name.
         sourceName = "ota::/" + sourceName;
         launcherSaveInstalledAppMetadata(
-            table, appEntry, sourceName, installedName, fatLabels, registeredSpiffsLabel
+            table,
+            appEntry,
+            sourceName,
+            installedName,
+            fatLabels,
+            registeredSpiffsLabel,
+            !updateLabel.isEmpty()
         );
         launcherRegisterInstalledBackup(
             sourceName, launcherInstallAppDisplayName(sourceName, installedName), oldAppNum, dataPartitions
