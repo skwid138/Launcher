@@ -1942,7 +1942,12 @@ bool webPartitionBackup(WebParamMap &params, String &error, String &outPath) {
             const LauncherPartitionEntry *entry = launcherPartitionFindByLabel(table, label.c_str());
             if (entry) typeName = webDataSubtypeName(entry->subtype);
         }
-        outPath = backupPartition(appNum, label.c_str(), typeName.c_str());
+        bool indexed = false;
+        outPath = backupPartition(appNum, label.c_str(), typeName.c_str(), &indexed);
+        if (!outPath.isEmpty() && !indexed) {
+            error = "Backup " + outPath + " was kept but not recorded in backupData.json";
+            return false;
+        }
     } else {
         LauncherPartitionTable table;
         if (!launcherPartitionReadCurrent(table, &error)) return false;
