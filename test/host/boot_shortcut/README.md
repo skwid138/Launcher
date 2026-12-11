@@ -16,7 +16,7 @@ test/host/boot_shortcut/run.sh /path/to/tree    # any tree with src/boot_shortcu
 
 **Unit tests** of the shortcut helpers:
 - `launcherBootShortcutIndex()` maps keys exactly as the boot screen's inline code did in 3.1.0, for every key value, with and without Enter.
-- `LauncherBootShortcutLatch` keeps nothing until armed, keeps only shortcuts of installed apps, keeps the first one, gives it out once, and drops it when disarmed or re-armed.
+- `LauncherBootShortcutLatch` keeps nothing until armed, keeps only shortcuts of installed apps, keeps the first one, gives it out once ahead of the live key, and drops it when disarmed or re-armed or when Enter follows.
 
 **A timing model** of the two loops that meet at the boot screen, driven by a 1 ms fake clock and scripted key presses:
 - the input task, `taskInputHandler()`: polls every 10 ms, skips polls for 75 ms after a key event, then clears the unread keystroke (`resetGlobals()`) and polls the keypad;
@@ -37,7 +37,8 @@ Each scenario also runs both orders of two tasks due in the same millisecond. It
 | `repeated_presses_boot_once` | Repeated taps boot once. Of two digits, the first one counts. |
 | `timeout_without_press` | With no key, the boot screen ends at the first frame past 1 s + `bootTimer` s (1 s without boot-to-app), then boots the current app only when boot-to-app is on and an app is installed. |
 | `invalid_keys` | Digits of apps that aren't installed, letters and `` ` `` are never kept. When read live, they still take the any-key path. An unread one doesn't block a later valid digit. |
-| `enter_wins_and_drops_a_saved_digit` | Enter still opens the Launcher ahead of a kept digit, and the digit is dropped there. |
+| `enter_wins_and_drops_a_saved_digit` | An Enter held at a frame still opens the Launcher ahead of a kept digit, and the digit is dropped there. |
+| `quick_enter_drops_a_saved_digit` | An Enter tap no frame sees as held (fifo: press and release drained together) drops a kept digit, so neither acts, as in 3.1.0. A later digit still boots. A matrix keypad never reports such a tap. |
 | `no_apps_installed` | With no app installed, digits stay ordinary keys. |
 
 ## Limits

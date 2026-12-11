@@ -14,7 +14,7 @@ inline int launcherBootShortcutIndex(bool enter, const std::vector<char> &word) 
 // The boot screen reads the keyboard once per frame (60 ms or more), while the input task clears
 // a keystroke nobody read after about 75 ms, so a digit tapped between two reads was lost. The
 // input task saves an unread shortcut here just before clearing it, and the boot screen takes it
-// once. Used only under launcherInputLock().
+// once. A later Enter drops it: Enter asks for the Launcher. Used only under launcherInputLock().
 struct LauncherBootShortcutLatch {
     int apps = 0;   // shortcuts kept: indexes below this; 0 keeps none
     int saved = -1; // index waiting to be taken, or -1
@@ -24,16 +24,18 @@ struct LauncherBootShortcutLatch {
         apps = appCount;
         saved = -1;
     }
-    // Keeps the first valid shortcut until it is taken.
+    // Keeps the first valid shortcut of an unread keystroke until it is taken.
     void save(bool enter, const std::vector<char> &word) {
+        if (enter) saved = -1;
         int i = launcherBootShortcutIndex(enter, word);
         if (saved < 0 && i >= 0 && i < apps) saved = i;
     }
-    // The saved index, once; -1 when there is none.
-    int take() {
+    // The app a boot screen frame reading the live key `enter`/`word` acts on: the saved index,
+    // once, else the live key's; -1 for none.
+    int take(bool enter, const std::vector<char> &word) {
         int i = saved;
         saved = -1;
-        return i;
+        return i >= 0 && !enter ? i : launcherBootShortcutIndex(enter, word);
     }
 };
 

@@ -438,9 +438,8 @@ void setup() {
         // task kept since the last frame comes first.
         launcherInputLock();
         keyStroke key = _getKeyPress();
-        int appIndex = bootShortcutLatch.take();
+        int appIndex = bootShortcutLatch.take(key.enter, key.word);
         launcherInputUnlock();
-        if (appIndex < 0) appIndex = launcherBootShortcutIndex(key.enter, key.word);
         bool anyKeyTriggered = appIndex >= 0 || (key.pressed && !key.enter);
 #elif defined(HAS_1_BUTTON)
         bool anyKeyTriggered = check(EscPress);

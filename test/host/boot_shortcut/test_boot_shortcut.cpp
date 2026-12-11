@@ -70,35 +70,35 @@ static void test_index_matches_310_for_every_key() {
 static void test_latch_is_off_until_armed() {
     LauncherBootShortcutLatch latch;
     latch.save(false, word("1"));
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
 }
 
 static void test_latch_keeps_only_installed_apps() {
     LauncherBootShortcutLatch latch;
     latch.arm(3);
     latch.save(false, word("4")); // app 4 of 3
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(false, word("0")); // app 10
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(false, word("x"));
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(true, word("1")); // carries Enter
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(false, {});
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(false, word("3"));
-    CHECK(latch.take() == 2);
+    CHECK(latch.take(false, {}) == 2);
     latch.arm(10);
     latch.save(false, word("0"));
-    CHECK(latch.take() == 9);
+    CHECK(latch.take(false, {}) == 9);
 }
 
 static void test_latch_gives_a_key_once() {
     LauncherBootShortcutLatch latch;
     latch.arm(3);
     latch.save(false, word("2"));
-    CHECK(latch.take() == 1);
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == 1);
+    CHECK(latch.take(false, {}) == -1);
 }
 
 static void test_latch_keeps_the_first_key() {
@@ -107,12 +107,12 @@ static void test_latch_keeps_the_first_key() {
     latch.save(false, word("2"));
     latch.save(false, word("3"));
     latch.save(false, word("1"));
-    CHECK(latch.take() == 1);
+    CHECK(latch.take(false, {}) == 1);
     latch.save(false, word("3")); // free again once taken
-    CHECK(latch.take() == 2);
+    CHECK(latch.take(false, {}) == 2);
     latch.save(false, word("1")); // index 0 is kept too
     latch.save(false, word("2"));
-    CHECK(latch.take() == 0);
+    CHECK(latch.take(false, {}) == 0);
 }
 
 static void test_invalid_key_does_not_block_a_valid_one() {
@@ -121,7 +121,7 @@ static void test_invalid_key_does_not_block_a_valid_one() {
     latch.save(false, word("7"));
     latch.save(false, word("q"));
     latch.save(false, word("2"));
-    CHECK(latch.take() == 1);
+    CHECK(latch.take(false, {}) == 1);
 }
 
 static void test_disarming_drops_a_saved_key() {
@@ -129,9 +129,35 @@ static void test_disarming_drops_a_saved_key() {
     latch.arm(3);
     latch.save(false, word("1"));
     latch.arm(0);
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
     latch.save(false, word("1"));
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
+}
+
+static void test_take_falls_back_to_the_live_key() {
+    LauncherBootShortcutLatch latch;
+    latch.arm(3);
+    CHECK(latch.take(false, word("2")) == 1); // nothing kept: the live key
+    CHECK(latch.take(false, word("7")) == 6); // not checked against the apps here, as in 3.1.0
+    latch.save(false, word("1"));
+    CHECK(latch.take(false, word("3")) == 0); // the kept key comes first
+    CHECK(latch.take(false, {}) == -1);
+}
+
+static void test_enter_drops_a_saved_key() {
+    LauncherBootShortcutLatch latch;
+    latch.arm(3);
+    latch.save(false, word("1"));
+    CHECK(latch.take(true, word("(")) == -1); // the live key carries Enter
+    CHECK(latch.take(false, {}) == -1);
+    latch.save(false, word("1"));
+    latch.save(true, word("(")); // an unread Enter
+    CHECK(latch.take(false, {}) == -1);
+    latch.save(true, word("1(")); // a digit and Enter in one keystroke
+    CHECK(latch.take(false, {}) == -1);
+    latch.save(true, word("("));
+    latch.save(false, word("2")); // a digit after Enter is kept
+    CHECK(latch.take(false, {}) == 1);
 }
 
 static void test_rearming_drops_a_saved_key() {
@@ -139,7 +165,7 @@ static void test_rearming_drops_a_saved_key() {
     latch.arm(3);
     latch.save(false, word("1"));
     latch.arm(3);
-    CHECK(latch.take() == -1);
+    CHECK(latch.take(false, {}) == -1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -249,7 +275,7 @@ public:
                 }
             }
         }
-        r.savedAfter = latch_.take();
+        r.savedAfter = latch_.take(false, {});
         return r;
     }
 
@@ -332,8 +358,7 @@ private:
         }
         KeyState key = keyStroke_; // _getKeyPress(), under the input lock with take()
         keyStroke_.clear();
-        int appIndex = s_.latch ? latch_.take() : -1;
-        if (appIndex < 0) appIndex = launcherBootShortcutIndex(key.enter, key.word);
+        int appIndex = s_.latch ? latch_.take(key.enter, key.word) : launcherBootShortcutIndex(key.enter, key.word);
         const bool anyKeyTriggered = appIndex >= 0 || (key.pressed && !key.enter);
         if (!anyKeyTriggered) return false;
         if (appIndex >= 0 && appIndex < s_.apps) {
@@ -569,8 +594,8 @@ static void test_invalid_keys() {
     }
 }
 
-// Enter still enters the Launcher, ahead of a digit saved before it, and the saved digit is
-// dropped there: it never reaches the menu's own key bindings.
+// Enter held at a frame still enters the Launcher, ahead of a digit saved before it, and the saved
+// digit is dropped there: it never reaches the menu's own key bindings.
 static void test_enter_wins_and_drops_a_saved_digit() {
     for (Keypad keypad : {Keypad::Fifo, Keypad::Matrix}) {
         for (bool taskFirst : {true, false}) {
@@ -583,6 +608,39 @@ static void test_enter_wins_and_drops_a_saved_digit() {
             Result r = run(s);
             CHECK_CTX(r.outcome == Outcome::Launcher && r.actions == 1, describe(s, r));
             CHECK_CTX(r.savedAfter == -1, describe(s, r));
+        }
+    }
+}
+
+// A quick Enter tap that no frame sees as held (on the fifo keypad, its press and release are
+// drained together) drops a digit saved before it, so neither acts, as in 3.1.0, where both were
+// lost. A digit after it still boots. The matrix keypad never reports a tap that falls in the
+// input task's 75 ms skip, so there the kept digit boots.
+static void test_quick_enter_drops_a_saved_digit() {
+    for (Keypad keypad : {Keypad::Fifo, Keypad::Matrix}) {
+        for (bool taskFirst : {true, false}) {
+            for (long gap : {20L, 30L, 60L}) {
+                Scenario s;
+                s.keypad = keypad;
+                s.taskFirst = taskFirst;
+                s.work = 140;
+                const long base = firstRead(s) + 11;
+                s.presses = {{base, '1', 15}, {base + gap, '\n', 15}};
+                Result r = run(s);
+                if (keypad == Keypad::Matrix) {
+                    CHECK_CTX(r.outcome == Outcome::Launch && r.app == 0, describe(s, r));
+                    continue;
+                }
+                CHECK_CTX(r.outcome == Outcome::Timeout && r.actions == 0, describe(s, r));
+                Scenario old = s;
+                old.latch = false;
+                Result o = run(old);
+                CHECK_CTX(o.outcome == Outcome::Timeout && o.actions == 0, describe(old, o));
+
+                s.presses.push_back({base + 300, '2', 15});
+                r = run(s);
+                CHECK_CTX(r.outcome == Outcome::Launch && r.app == 1, describe(s, r));
+            }
         }
     }
 }
@@ -616,6 +674,8 @@ int main() {
         {"latch_keeps_the_first_key",            test_latch_keeps_the_first_key         },
         {"invalid_key_does_not_block_a_valid_one", test_invalid_key_does_not_block_a_valid_one},
         {"disarming_drops_a_saved_key",          test_disarming_drops_a_saved_key       },
+        {"take_falls_back_to_the_live_key",      test_take_falls_back_to_the_live_key   },
+        {"enter_drops_a_saved_key",              test_enter_drops_a_saved_key           },
         {"rearming_drops_a_saved_key",           test_rearming_drops_a_saved_key        },
         {"early_press_boots_at_first_frame",     test_early_press_boots_at_first_frame  },
         {"early_press_was_lost_in_310",          test_early_press_was_lost_in_310       },
@@ -625,6 +685,7 @@ int main() {
         {"timeout_without_press",                test_timeout_without_press             },
         {"invalid_keys",                         test_invalid_keys                      },
         {"enter_wins_and_drops_a_saved_digit",   test_enter_wins_and_drops_a_saved_digit},
+        {"quick_enter_drops_a_saved_digit",      test_quick_enter_drops_a_saved_digit   },
         {"no_apps_installed",                    test_no_apps_installed                 },
     };
     int failedTests = 0;
