@@ -525,9 +525,12 @@ bool launcherDeleteAppByLabel(const char *label) {
             };
             displayRedStripe((String("Backup data for ") + appName + "?").c_str());
             loopOptions(opts);
-            if (choice == 2) return false;
-            if (choice == 0) {
-                if (!backupAllPartitionsForApp(appNum)) displayError("Backup failed");
+            // Only an explicit choice deletes: Cancel and Esc (choice stays -1) keep the app.
+            if (choice != 0 && choice != 1) return false;
+            // The partitions are erased below, so a failed backup must stop the deletion.
+            if (choice == 0 && !backupAllPartitionsForApp(appNum)) {
+                displayError("Backup failed, app kept");
+                return false;
             }
         }
     }
