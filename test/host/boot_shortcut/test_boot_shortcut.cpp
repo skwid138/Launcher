@@ -446,7 +446,7 @@ static void test_early_press_was_lost_in_310() {
 // and a poll; 3.1.0 misses some once a frame lasts longer than a keystroke survives (~80 ms).
 static void test_press_between_frames_every_phase() {
     for (Keypad keypad : {Keypad::Fifo, Keypad::Matrix}) {
-        for (long work : {0L, 10L, 20L, 40L, 90L, 140L, 240L, 440L}) {
+        for (long work : {0L, 10L, 17L, 20L, 40L, 77L, 90L, 140L, 240L, 440L}) {
             const long period = work + 60;
             for (long hold : {15L, 40L, 120L, 400L}) {
                 long misses310 = 0, taps = 0;
