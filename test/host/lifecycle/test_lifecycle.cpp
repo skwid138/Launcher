@@ -651,6 +651,7 @@ static const std::string kCardputerFingerprint =
     "8b467cf8dd9ced1ade37ef251c4eccdd02c1dae1848cc93689727994fb2e23fa";
 static const std::string kRecordCopyDigest =
     "f8e1081d3fe209a52d7f857b8b5b992f2fad94feb0601faa25f455fd30a9a3aa";
+#include "test_lifecycle_prune.inc"
 #include "test_lifecycle_review.inc"
 
 int main() {
@@ -669,7 +670,7 @@ int main() {
         T(test_manifest_parses_and_admits),
         T(test_manifest_refusals),
         T(test_app_ids_follow_the_lab_manifest_rule),
-        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS
+        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS
 #undef T
     };
     int failed = 0;

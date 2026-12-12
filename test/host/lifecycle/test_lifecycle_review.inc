@@ -295,7 +295,7 @@ static void test_prune_removes_the_files_of_failed_attempts() {
     size_t removed = 0;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
     e.load();
-    CHECK(e.prune("alpha", 1, removed) == Status::Ok && removed == 1);
+    CHECK(pruneApp(e, "alpha", 1, removed) == Status::Ok && removed == 1);
     CHECK(
         !w.sd.files.count(genFile("alpha", g + 7, ".bin")) && w.sd.files.count(genFile("alpha", g, ".bin"))
     );
@@ -556,7 +556,7 @@ static void test_prune_counts_only_verified_copies() {
     size_t removed = 0;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
     e.load();
-    CHECK(e.prune("alpha", 2, removed) == Status::Ok);
+    CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok);
     CHECK(w.sd.files.count(genFile("alpha", g[1], ".bin")) == 1);
     CHECK(w.sd.files.count(genFile("alpha", g[2], ".bin")) == 1);
     CHECK(w.sd.files.count(genFile("alpha", g[0], ".bin")) == 0);

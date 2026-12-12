@@ -40,6 +40,26 @@
 
 namespace lc {
 
+// A prune, as the owner confirms it and as it ended. Not persisted.
+enum class PruneResult : uint8_t {
+    NotTried, // not attempted (the owner has not confirmed, or an earlier removal failed)
+    Removed,  // neither of its files is on the card any more
+    Failed,   // the card did not remove it: still there as shown (unknown if the card was pulled)
+    FileLeft, // its sidecar went, its copy file stayed: no longer a saved state; offered again
+    Changed,  // no longer what the owner was shown (or now the latest kept state): left alone
+};
+struct PruneItem {
+    uint32_t gen;    // the number its files are named by
+    uint32_t size;   // bytes of its copy file
+    Digest sha;      // a saved state's recorded digest (zero for an unfinished copy)
+    bool unfinished; // a failed attempt's copy without a sidecar, never a saved state
+    PruneResult result;
+};
+struct PrunePlan {
+    AppId app;
+    std::vector<PruneItem> items; // saved states oldest first, then unfinished copies
+};
+
 // Names the managed slots and the record placement; every record copy carries it, so a record
 // is never read under another layout. A persisted format (golden test in the host suite).
 Digest layoutFingerprint(Hasher &sha, const ManagedLayout &layout, bool &ok);
@@ -82,10 +102,23 @@ public:
     // Writing phase only, when the pinned generation can't be used: the owner accepts its loss
     // and chooses a deliberate fresh start or another verified generation.
     Status recover(Choice choice, uint32_t gen);
-    // Removes verified generations of `app` beyond the newest `keep`, never the one holding its
-    // latest kept state, and the files of failed attempts (a copy without a sidecar); never
-    // with an operation pending.
-    Status prune(const char *app, size_t keep, size_t &removed);
+    // What a prune of `app` would remove, removing nothing: verified generations beyond the
+    // newest `keep`, never the one holding its latest kept state, and the files of failed
+    // attempts (a copy without a sidecar, offered only when it reads). Never with an operation
+    // pending.
+    Status planPrune(const char *app, size_t keep, PrunePlan &plan);
+    // The owner's prune. Plans every app in `apps`, hands the whole list to `ask`, and removes
+    // nothing unless `ask` returns true for exactly that list (the menu returns true only for its
+    // explicit "Remove" line; cancel, Esc and leaving the screen remove nothing). Then removes the
+    // items in order, each only if it is still what was shown, and stops at the first one the
+    // card fails to remove; each item's result says what the card holds now. Returns Ok with
+    // `plans` empty when there is nothing to remove, Declined when the owner said no, Ok when
+    // every item went, PruneIncomplete or NoSd otherwise. Nothing is recorded: a retry plans
+    // afresh from the card.
+    using PruneAsk = bool (*)(const std::vector<PrunePlan> &plans, void *ctx);
+    Status prune(
+        const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
+    );
 
     // The managed app may boot now: valid record, nothing pending, the slot's app owns the data
     // and its image classifies as Enabled.
@@ -127,6 +160,7 @@ private:
     bool roomForCopy();
     bool dataAsChosen();
     Status slotHolds(const AppId &app, const Digest &image, uint32_t size);
+    PruneResult removeItem(const char *app, const PruneItem &item);
 
     bool imageHead(uint8_t &head);
     bool hashRange(uint32_t addr, uint32_t len, const uint8_t *header, size_t headerLen, Digest &out);
