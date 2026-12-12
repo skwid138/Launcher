@@ -257,7 +257,7 @@ Status Library::readImage(const Manifest &m, ByteSink &sink) {
     return size == m.imageSize ? Status::Ok : Status::PackageCorrupt;
 }
 
-Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &data, Generation &out) {
+Status Library::readSidecar(const char *app, uint32_t gen, const Region &data, Generation &out) {
     if (!sd_.present()) return Status::NoSd;
     char path[kPathMax];
     genPath(path, app, gen, ".json");
@@ -282,16 +282,25 @@ Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &da
     if (!ok) return Status::GenerationCorrupt;
     if (std::strncmp(label, data.label, 16) != 0 || subtype != data.subtype || size != data.size)
         return Status::StateIncompatible;
-    genPath(path, app, gen, ".bin");
-    Digest d;
-    uint32_t fileSize = 0;
-    if (hashFile(path, d, fileSize) != Status::Ok || fileSize != size || d != sha)
-        return gone(Status::GenerationCorrupt);
     out.gen = gen;
     out.sha = sha;
     out.size = size;
     out.session = session;
     out.format.set(format);
+    return Status::Ok;
+}
+
+Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &data, Generation &out) {
+    Generation g;
+    Status s = readSidecar(app, gen, data, g);
+    if (s != Status::Ok) return s;
+    char path[kPathMax];
+    genPath(path, app, gen, ".bin");
+    Digest d;
+    uint32_t fileSize = 0;
+    if (hashFile(path, d, fileSize) != Status::Ok || fileSize != g.size || d != g.sha)
+        return gone(Status::GenerationCorrupt);
+    out = g;
     return Status::Ok;
 }
 
@@ -344,8 +353,8 @@ bool Library::highestNumber(const char *app, uint32_t &top) {
     return sd_.list(dir, visitor);
 }
 
-bool Library::removeOrphans(const char *app, size_t &removed) {
-    removed = 0;
+bool Library::unfinishedCopies(const char *app, std::vector<uint32_t> &out) {
+    out.clear();
     char dir[kPathMax];
     std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
     if (!sd_.exists(dir)) return true;
@@ -355,13 +364,25 @@ bool Library::removeOrphans(const char *app, size_t &removed) {
     for (uint32_t b : bins) {
         bool paired = false;
         for (uint32_t j : jsons) paired = paired || j == b;
-        if (paired) continue;
-        char path[kPathMax];
-        genPath(path, app, b, ".bin");
-        if (!sd_.remove(path)) return false;
-        ++removed;
+        if (!paired) out.push_back(b);
     }
+    for (size_t i = 1; i < out.size(); ++i)
+        for (size_t j = i; j > 0 && out[j - 1] > out[j]; --j) std::swap(out[j - 1], out[j]);
     return true;
+}
+
+bool Library::copySize(const char *app, uint32_t gen, uint32_t &size) {
+    struct Count : ByteSink {
+        uint32_t n = 0;
+        bool put(const uint8_t *, size_t len) override {
+            n += uint32_t(len);
+            return true;
+        }
+    } count;
+    char path[kPathMax];
+    genPath(path, app, gen, ".bin");
+    if (!sd_.read(path, count, size)) return false;
+    return count.n == size;
 }
 
 Status Library::readGeneration(const char *app, uint32_t gen, ByteSink &sink, uint32_t &size) {

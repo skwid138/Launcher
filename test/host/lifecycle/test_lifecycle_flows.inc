@@ -21,6 +21,22 @@ static std::string genFile(const char *app, uint32_t gen, const char *ext) {
     return p;
 }
 
+// The owner's prune of one app, confirming whatever list it is shown; `removed` counts the items
+// that went.
+static bool confirmAll(const std::vector<PrunePlan> &, void *) { return true; }
+static Status
+pruneApp(Engine &e, const char *app, size_t keep, size_t &removed, std::vector<PrunePlan> *plans = nullptr) {
+    std::vector<AppId> apps(1);
+    apps[0].set(app);
+    std::vector<PrunePlan> local;
+    std::vector<PrunePlan> &out = plans ? *plans : local;
+    Status s = e.prune(apps, keep, confirmAll, nullptr, out);
+    removed = 0;
+    for (const PrunePlan &p : out)
+        for (const PruneItem &i : p.items) removed += i.result == PruneResult::Removed;
+    return s;
+}
+
 static void test_blank_record_refuses_everything_but_setup() {
     World w;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -545,8 +561,8 @@ static void test_prune_keeps_the_newest_and_never_runs_while_pending() {
     {
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
         e.load();
-        CHECK(e.prune("alpha", 0, removed) == Status::BadRequest);
-        CHECK(e.prune("alpha", 2, removed) == Status::Ok);
+        CHECK(pruneApp(e, "alpha", 0, removed) == Status::BadRequest);
+        CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok);
     }
     CHECK_EQ(removed, size_t(2));
     CHECK(
@@ -561,7 +577,7 @@ static void test_prune_keeps_the_newest_and_never_runs_while_pending() {
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) != Status::Ok);
-        CHECK(e.prune("alpha", 1, removed) == Status::OpPending);
+        CHECK(pruneApp(e, "alpha", 1, removed) == Status::OpPending);
     }
 }
 
@@ -762,7 +778,7 @@ static void test_prune_keeps_the_latest_copy_even_when_outnumbered() {
     {
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
         e.load();
-        CHECK(e.prune("alpha", 1, removed) == Status::Ok);
+        CHECK(pruneApp(e, "alpha", 1, removed) == Status::Ok);
     }
     CHECK(w.sd.files.count(genFile("alpha", g, ".bin")) == 1);
     w.reboot();

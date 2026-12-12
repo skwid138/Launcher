@@ -83,6 +83,9 @@ enum class Status : uint8_t {
     OutgoingPackageUnavailable,
     PrepareFailed, // the pre-enable hook (Launcher's own state) failed; the image stays held
     NoProgress,    // the phases kept cycling (reads disagree with writes): stopped, still recorded
+    // Prune outcomes (nothing recorded; the card is the truth and a retry plans afresh)
+    Declined,        // the owner did not confirm the list: nothing removed
+    PruneIncomplete, // some confirmed copies are still on the card; each item says which and why
 };
 
 const char *statusText(Status s);
