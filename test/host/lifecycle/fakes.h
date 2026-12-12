@@ -91,6 +91,8 @@ public:
     std::function<bool(const std::string &)> failWrite; // fail (no cut) a write to this path
     std::function<void(const std::string &)> onWrite;   // observes every file write
     std::function<bool(const std::string &)> failRead;
+    std::function<bool(const std::string &)> failRemove;  // fail (no cut) a remove of this path
+    std::function<bool(const std::string &)> staleRemove; // report a remove done but keep the file
 
     void settle() { durable = files; }
     // A power cut: with `revert`, every file written in this session returns to its durable state.
@@ -142,6 +144,8 @@ public:
     }
     bool remove(const char *p) override {
         if (!inserted || !files.count(p)) return false;
+        if (failRemove && failRemove(p)) return false;
+        if (staleRemove && staleRemove(p)) return true;
         step();
         if (free >= 0) free += long(charge(files[p].size()));
         files.erase(p);

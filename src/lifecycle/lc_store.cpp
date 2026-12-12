@@ -422,8 +422,10 @@ Status Library::writeGeneration(
 bool Library::removeGeneration(const char *app, uint32_t gen) {
     char path[kPathMax];
     genPath(path, app, gen, ".json");
-    // The sidecar goes first: without it the file is no longer a generation.
-    if (sd_.exists(path) && !sd_.remove(path)) return false;
+    // The sidecar goes first: without it the file is no longer a generation. Only once the card
+    // shows it gone is the copy touched; a sidecar left without its copy would name a saved state
+    // that no longer exists.
+    if (sd_.exists(path) && (!sd_.remove(path) || sd_.exists(path))) return false;
     genPath(path, app, gen, ".bin");
     return !sd_.exists(path) || sd_.remove(path);
 }

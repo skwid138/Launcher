@@ -565,6 +565,25 @@ static void test_prune_keeps_the_newest_and_never_runs_while_pending() {
     }
 }
 
+// A sidecar the card reports removed but keeps: its copy stays, so the pair is still a saved
+// state, never a sidecar naming a copy that is gone. Once the sidecar is gone, the copy goes.
+static void test_a_copy_is_removed_only_once_its_sidecar_is_gone() {
+    World w;
+    adopt(w, "alpha");
+    const uint32_t g = saveNow(w);
+    Library lib(w.sd, w.hasher);
+    Generation out;
+    w.sd.staleRemove = [&](const std::string &p) { return p == genFile("alpha", g, ".json"); };
+    CHECK(!lib.removeGeneration("alpha", g));
+    CHECK(lib.verifyGeneration("alpha", g, w.layout.data, out) == Status::Ok);
+    w.sd.staleRemove = nullptr;
+    w.sd.failRemove = [&](const std::string &p) { return p == genFile("alpha", g, ".bin"); };
+    CHECK(!lib.removeGeneration("alpha", g));
+    CHECK(!w.sd.files.count(genFile("alpha", g, ".json")) && w.sd.files.count(genFile("alpha", g, ".bin")));
+    w.sd.failRemove = nullptr;
+    CHECK(lib.removeGeneration("alpha", g) && !w.sd.files.count(genFile("alpha", g, ".bin")));
+}
+
 static void test_discard_is_explicit_and_spares_no_data() {
     World w;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -928,6 +947,7 @@ static void test_a_copy_of_another_partition_shape_is_refused() {
         T(test_a_short_copy_is_never_committed), T(test_card_removal_mid_operation_waits_and_resumes),       \
         T(test_an_nvs_wipe_leaves_ownership_and_pending_operations_intact),                                  \
         T(test_prune_keeps_the_newest_and_never_runs_while_pending),                                         \
+        T(test_a_copy_is_removed_only_once_its_sidecar_is_gone),                                             \
         T(test_discard_is_explicit_and_spares_no_data),                                                      \
         T(test_a_damaged_image_found_at_enabling_is_rewritten),                                              \
         T(test_the_engine_never_writes_outside_its_slots), T(test_record_wear_per_switch_is_bounded),        \
