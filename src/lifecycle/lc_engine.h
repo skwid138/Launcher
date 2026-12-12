@@ -105,8 +105,8 @@ public:
     Status recover(Choice choice, uint32_t gen);
     // What a prune of `app` would remove, removing nothing: verified generations beyond the
     // newest `keep`, never the one holding its latest kept state, and the files of failed
-    // attempts (a copy without a sidecar, offered only when it reads). Never with an operation
-    // pending.
+    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
+    // state's). Never with an operation pending.
     Status planPrune(const char *app, size_t keep, PrunePlan &plan);
     // The owner's prune. Plans every app in `apps`, hands the whole list to `ask`, and removes
     // nothing unless `ask` returns true for exactly that list (the menu returns true only for its

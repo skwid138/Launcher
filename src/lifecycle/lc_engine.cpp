@@ -837,6 +837,7 @@ Status Engine::planPrune(const char *app, size_t keep, PrunePlan &plan) {
     std::vector<uint32_t> loose;
     if (!lib_.unfinishedCopies(app, loose)) return sd_.present() ? Status::CaptureFailed : Status::NoSd;
     for (uint32_t n : loose) {
+        if (mark && mark->gen == n) continue; // the latest kept state's file, its sidecar lost: kept
         uint32_t size = 0;
         if (!lib_.copySize(app, n, size)) continue; // unreadable: left alone, never offered blind
         plan.items.push_back(PruneItem{n, size, Digest{}, true, PruneResult::NotTried});

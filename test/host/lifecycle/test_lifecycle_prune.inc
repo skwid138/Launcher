@@ -451,6 +451,25 @@ static void test_prune_trusts_only_complete_listings() {
     }
 }
 
+// The latest kept state's file is never offered, even with its sidecar lost: it holds the owner's
+// newest saved bytes.
+static void test_prune_never_offers_the_latest_copy_without_its_sidecar() {
+    World w;
+    adopt(w, "alpha");
+    std::vector<uint32_t> g = saves(w, "alpha", 2, 4);
+    w.sd.files.erase(genFile("alpha", g[2], ".json"));
+    w.sd.settle();
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    Asked a;
+    a.answer = true;
+    std::vector<PrunePlan> plans;
+    CHECK(e.prune(appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
+    for (const PrunePlan &p : a.shown)
+        for (const PruneItem &i : p.items) CHECK(i.gen != g[2]);
+    CHECK(onCard(w, "alpha", g[2], ".bin") && !onCard(w, "alpha", g[0], ".bin"));
+}
+
 // An error while planning returns no list (nobody was asked about any copy); a card pulled after
 // every copy went still reports them removed.
 static void test_prune_reports_only_what_the_owner_was_asked_about() {
@@ -505,4 +524,5 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
         T(test_prune_rechecks_the_record_after_the_answer),                                                  \
         T(test_a_card_pulled_mid_prune_is_never_reported_as_removed),                                        \
         T(test_prune_trusts_only_complete_listings),                                                         \
+        T(test_prune_never_offers_the_latest_copy_without_its_sidecar),                                      \
         T(test_prune_reports_only_what_the_owner_was_asked_about),
