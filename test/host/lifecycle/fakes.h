@@ -91,10 +91,11 @@ public:
     std::function<bool(const std::string &)> failWrite; // fail (no cut) a write to this path
     std::function<void(const std::string &)> onWrite;   // observes every file write
     std::function<bool(const std::string &)> failRead;
-    std::function<bool(const std::string &)> failRemove;  // fail (no cut) a remove of this path
-    std::function<bool(const std::string &)> staleRemove; // report a remove done but keep the file
-    std::function<bool(const std::string &)> failList;    // fail a directory listing (I/O error)
-    std::function<bool(const std::string &)> blindExists; // exists() false although the file is there
+    std::function<bool(const std::string &)> failRemove;   // fail (no cut) a remove of this path
+    std::function<bool(const std::string &)> staleRemove;  // report a remove done but keep the file
+    std::function<bool(const std::string &)> failList;     // fail a directory listing (I/O error)
+    std::function<bool(const std::string &)> silentRemove; // remove the file but report a failure
+    std::function<bool(const std::string &)> blindExists;  // exists() false although the file is there
     // The device reports the card present once mounted, even after it is pulled (no card detect):
     // with this set, a pulled card stays "present" while every access to it fails.
     bool stickyMount = false;
@@ -157,7 +158,7 @@ public:
         step();
         if (free >= 0) free += long(charge(files[p].size()));
         files.erase(p);
-        return true;
+        return !(silentRemove && silentRemove(p));
     }
     // Space a file of `n` bytes takes: whole clusters when `cluster` is set (FAT), else bytes.
     size_t charge(size_t n) const {
