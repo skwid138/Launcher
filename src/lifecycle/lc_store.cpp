@@ -1,0 +1,432 @@
+#if defined(LAUNCHER_LIFECYCLE)
+#include "lc_store.h"
+#include <ArduinoJson.h>
+#include <cstdio>
+
+namespace lc {
+
+namespace {
+bool idChar(char c, bool edge) {
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) return true;
+    return edge ? c == '_' || c == '-' : c == '.' || c == '_' || c == '-';
+}
+
+bool validImageFile(const char *f) {
+    size_t n = f ? std::strlen(f) : 0;
+    if (n < 5 || n > 64 || std::strcmp(f + n - 4, ".bin") != 0 || f[0] == '.') return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = f[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                  c == '_' || c == '+' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool onlyKeys(JsonObjectConst o, const char *const *keys, size_t n) {
+    for (JsonPairConst kv : o) {
+        bool known = false;
+        for (size_t i = 0; i < n && !known; ++i) known = std::strcmp(kv.key().c_str(), keys[i]) == 0;
+        if (!known) return false;
+    }
+    return true;
+}
+
+bool copyText(char *dst, size_t cap, JsonVariantConst v) {
+    if (!v.is<const char *>()) return false;
+    const char *s = v.as<const char *>();
+    size_t n = std::strlen(s);
+    if (n == 0 || n >= cap) return false;
+    std::memcpy(dst, s, n + 1);
+    return true;
+}
+
+bool getU32(JsonVariantConst v, uint32_t &out) {
+    if (!v.is<uint32_t>()) return false;
+    out = v.as<uint32_t>();
+    return true;
+}
+
+bool getBool(JsonVariantConst v, bool &out) {
+    if (!v.is<bool>()) return false;
+    out = v.as<bool>();
+    return true;
+}
+
+class BufferSink : public ByteSink {
+public:
+    BufferSink(char *buf, size_t cap) : buf_(buf), cap_(cap) {}
+    bool put(const uint8_t *d, size_t n) override {
+        if (len_ + n >= cap_) return false;
+        std::memcpy(buf_ + len_, d, n);
+        len_ += n;
+        return true;
+    }
+    size_t len_ = 0;
+
+private:
+    char *buf_;
+    size_t cap_;
+};
+
+class HashSink : public ByteSink {
+public:
+    explicit HashSink(Hasher &h) : h_(h) { h_.begin(); }
+    bool put(const uint8_t *d, size_t n) override {
+        h_.update(d, n);
+        return true;
+    }
+
+private:
+    Hasher &h_;
+};
+
+class TextSource : public ByteSource {
+public:
+    explicit TextSource(const char *s) : s_(s) {}
+    bool get(uint8_t *d, size_t n) override {
+        std::memcpy(d, s_ + pos_, n);
+        pos_ += n;
+        return true;
+    }
+
+private:
+    const char *s_;
+    size_t pos_ = 0;
+};
+
+const char *const kManifestKeys[] = {"schema", "app_id", "name", "version", "image", "data", "admission"};
+const char *const kImageKeys[] = {"file", "size", "sha256"};
+const char *const kDataKeys[] = {"label", "subtype", "size", "fs", "format"};
+const char *const kAdmissionKeys[] = {"fs_only", "nvs_state", "raw_flash", "self_update"};
+const char *const kSidecarKeys[] = {
+    "schema", "app_id", "format", "label", "subtype", "size", "gen", "sha256", "session"
+};
+#define LC_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+} // namespace
+
+bool validAppId(const char *id) {
+    size_t n = id ? std::strlen(id) : 0;
+    if (n == 0 || n > kIdMax) return false;
+    if (!((id[0] >= 'a' && id[0] <= 'z') || (id[0] >= '0' && id[0] <= '9'))) return false;
+    for (size_t i = 1; i < n; ++i)
+        if (!idChar(id[i], i == n - 1)) return false;
+    return true;
+}
+
+bool validFormat(const char *f) {
+    size_t n = f ? std::strlen(f) : 0;
+    if (n == 0 || n > kFormatMax) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = f[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+              c == '_' || c == '+' || c == '-'))
+            return false;
+    }
+    return true;
+}
+
+bool hexToDigest(const char *hex, Digest &out) {
+    if (!hex || std::strlen(hex) != 64) return false;
+    for (int i = 0; i < 32; ++i) {
+        int v = 0;
+        for (int k = 0; k < 2; ++k) {
+            char c = hex[2 * i + k];
+            int x = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (x < 0) return false;
+            v = v * 16 + x;
+        }
+        out.b[i] = uint8_t(v);
+    }
+    return true;
+}
+
+void digestToHex(const Digest &d, char out[65]) {
+    static const char *h = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        out[2 * i] = h[d.b[i] >> 4];
+        out[2 * i + 1] = h[d.b[i] & 15];
+    }
+    out[64] = '\0';
+}
+
+Status parseManifest(const char *json, size_t len, const char *app, Manifest &m) {
+    std::memset(&m, 0, sizeof m);
+    JsonDocument doc;
+    if (deserializeJson(doc, json, len)) return Status::ManifestInvalid;
+    JsonObjectConst root = doc.as<JsonObjectConst>();
+    JsonObjectConst image = root["image"].as<JsonObjectConst>();
+    JsonObjectConst data = root["data"].as<JsonObjectConst>();
+    JsonObjectConst adm = root["admission"].as<JsonObjectConst>();
+    if (root.isNull() || image.isNull() || data.isNull() || adm.isNull()) return Status::ManifestInvalid;
+    if (!onlyKeys(root, kManifestKeys, LC_COUNT(kManifestKeys)) ||
+        !onlyKeys(image, kImageKeys, LC_COUNT(kImageKeys)) ||
+        !onlyKeys(data, kDataKeys, LC_COUNT(kDataKeys)) ||
+        !onlyKeys(adm, kAdmissionKeys, LC_COUNT(kAdmissionKeys)))
+        return Status::ManifestInvalid;
+    uint32_t schema = 0, subtype = 0;
+    char format[kFormatMax + 2] = {0};
+    const char *id = root["app_id"].is<const char *>() ? root["app_id"].as<const char *>() : nullptr;
+    bool ok = getU32(root["schema"], schema) && schema == 1 && validAppId(id) && m.app.set(id) &&
+              copyText(m.name, sizeof m.name, root["name"]) && root["version"].is<const char *>() &&
+              copyText(m.imageFile, sizeof m.imageFile, image["file"]) && validImageFile(m.imageFile) &&
+              getU32(image["size"], m.imageSize) && m.imageSize > 0 && image["sha256"].is<const char *>() &&
+              hexToDigest(image["sha256"].as<const char *>(), m.imageSha) &&
+              copyText(m.dataLabel, sizeof m.dataLabel, data["label"]) && getU32(data["subtype"], subtype) &&
+              subtype <= 0xFE && getU32(data["size"], m.dataSize) &&
+              copyText(m.dataFs, sizeof m.dataFs, data["fs"]) &&
+              (!std::strcmp(m.dataFs, "littlefs") || !std::strcmp(m.dataFs, "spiffs") ||
+               !std::strcmp(m.dataFs, "fat")) &&
+              copyText(format, sizeof format, data["format"]) && validFormat(format) &&
+              m.format.set(format) && getBool(adm["fs_only"], m.fsOnly) &&
+              getBool(adm["nvs_state"], m.nvsState) && getBool(adm["raw_flash"], m.rawFlash) &&
+              getBool(adm["self_update"], m.selfUpdate);
+    if (!ok) return Status::ManifestInvalid;
+    m.dataSubtype = uint8_t(subtype);
+    // The directory name is the identity the caller asked for; the file must agree.
+    if (!m.app.equals(app)) return Status::ManifestInvalid;
+    return Status::Ok;
+}
+
+bool admitted(const Manifest &m) { return m.fsOnly && !m.nvsState && !m.rawFlash && !m.selfUpdate; }
+
+bool dataShapeMatches(const Manifest &m, const Region &data) {
+    return std::strncmp(m.dataLabel, data.label, 16) == 0 && m.dataSubtype == data.subtype &&
+           m.dataSize == data.size;
+}
+
+void Library::genPath(char *out, const char *app, uint32_t gen, const char *ext) {
+    std::snprintf(out, kPathMax, "/lc/state/%s/%08lx%s", app, (unsigned long)gen, ext);
+}
+
+Status Library::gone(Status s) { return sd_.present() ? s : Status::NoSd; }
+
+// A failed attempt's own file: removed so it neither fills the card nor looks like a copy.
+Status Library::dropFile(const char *path) {
+    sd_.remove(path);
+    return gone(Status::CaptureFailed);
+}
+
+Status Library::readSmall(const char *path, char *buf, size_t cap, size_t &len) {
+    if (!sd_.present()) return Status::NoSd;
+    BufferSink sink(buf, cap);
+    uint32_t size = 0;
+    if (!sd_.read(path, sink, size) || sink.len_ != size) return gone(Status::PackageMissing);
+    buf[sink.len_] = '\0';
+    len = sink.len_;
+    return Status::Ok;
+}
+
+Status Library::hashFile(const char *path, Digest &d, uint32_t &size) {
+    HashSink sink(sha_);
+    if (!sd_.read(path, sink, size)) {
+        Digest unused;
+        sha_.finish(unused); // close the hash; the result is never used
+        return gone(Status::PackageMissing);
+    }
+    return sha_.finish(d) ? Status::Ok : Status::VerifyFailed;
+}
+
+Status Library::loadManifest(const char *app, Manifest &out) {
+    if (!validAppId(app)) return Status::ManifestInvalid;
+    char path[kPathMax];
+    std::snprintf(path, sizeof path, "/lc/pkg/%s/manifest.json", app);
+    char buf[1024];
+    size_t len = 0;
+    Status s = readSmall(path, buf, sizeof buf, len);
+    if (s != Status::Ok) return s;
+    return parseManifest(buf, len, app, out);
+}
+
+Status Library::verifyImageFile(const Manifest &m) {
+    if (!sd_.present()) return Status::NoSd;
+    char path[kPathMax];
+    std::snprintf(path, sizeof path, "/lc/pkg/%s/%s", m.app.s, m.imageFile);
+    Digest d;
+    uint32_t size = 0;
+    if (hashFile(path, d, size) != Status::Ok) return Status::PackageMissing;
+    return size == m.imageSize && d == m.imageSha ? Status::Ok : Status::PackageCorrupt;
+}
+
+Status Library::readImage(const Manifest &m, ByteSink &sink) {
+    if (!sd_.present()) return Status::NoSd;
+    char path[kPathMax];
+    std::snprintf(path, sizeof path, "/lc/pkg/%s/%s", m.app.s, m.imageFile);
+    uint32_t size = 0;
+    if (!sd_.read(path, sink, size)) return gone(Status::PackageMissing);
+    return size == m.imageSize ? Status::Ok : Status::PackageCorrupt;
+}
+
+Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &data, Generation &out) {
+    if (!sd_.present()) return Status::NoSd;
+    char path[kPathMax];
+    genPath(path, app, gen, ".json");
+    char buf[512];
+    size_t len = 0;
+    if (readSmall(path, buf, sizeof buf, len) != Status::Ok) return gone(Status::NoGeneration);
+    JsonDocument doc;
+    // One reader type for every JSON the lifecycle parses: each one is a template instance.
+    if (deserializeJson(doc, static_cast<const char *>(buf), len)) return Status::GenerationCorrupt;
+    JsonObjectConst o = doc.as<JsonObjectConst>();
+    uint32_t schema = 0, subtype = 0, size = 0, g = 0, session = 0;
+    char label[17] = {0};
+    char format[kFormatMax + 2] = {0};
+    Digest sha;
+    bool ok = !o.isNull() && onlyKeys(o, kSidecarKeys, LC_COUNT(kSidecarKeys)) &&
+              getU32(o["schema"], schema) && schema == 1 && o["app_id"].is<const char *>() &&
+              std::strcmp(o["app_id"].as<const char *>(), app) == 0 &&
+              copyText(format, sizeof format, o["format"]) && validFormat(format) &&
+              copyText(label, sizeof label, o["label"]) && getU32(o["subtype"], subtype) &&
+              getU32(o["size"], size) && getU32(o["gen"], g) && g == gen && getU32(o["session"], session) &&
+              o["sha256"].is<const char *>() && hexToDigest(o["sha256"].as<const char *>(), sha);
+    if (!ok) return Status::GenerationCorrupt;
+    if (std::strncmp(label, data.label, 16) != 0 || subtype != data.subtype || size != data.size)
+        return Status::StateIncompatible;
+    genPath(path, app, gen, ".bin");
+    Digest d;
+    uint32_t fileSize = 0;
+    if (hashFile(path, d, fileSize) != Status::Ok || fileSize != size || d != sha)
+        return gone(Status::GenerationCorrupt);
+    out.gen = gen;
+    out.sha = sha;
+    out.size = size;
+    out.session = session;
+    out.format.set(format);
+    return Status::Ok;
+}
+
+namespace {
+// Calls fn(number, isJson) for every "<8 hex>.bin" / "<8 hex>.json" name in a directory.
+template <typename F> struct NumberVisitor : Storage::NameVisitor {
+    F fn;
+    explicit NumberVisitor(F f) : fn(f) {}
+    void visit(const char *name) override {
+        const char *slash = std::strrchr(name, '/');
+        const char *base = slash ? slash + 1 : name;
+        const size_t n = std::strlen(base);
+        const bool json = n == 13 && std::strcmp(base + 8, ".json") == 0;
+        const bool bin = n == 12 && std::strcmp(base + 8, ".bin") == 0;
+        if (!json && !bin) return;
+        uint32_t v = 0;
+        for (int i = 0; i < 8; ++i) {
+            char c = base[i];
+            int x = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (x < 0) return;
+            v = v * 16 + uint32_t(x);
+        }
+        fn(v, json);
+    }
+};
+template <typename F> NumberVisitor<F> numbers(F f) { return NumberVisitor<F>(f); }
+} // namespace
+
+bool Library::listGenerations(const char *app, std::vector<uint32_t> &out) {
+    out.clear();
+    char dir[kPathMax];
+    std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
+    auto visitor = numbers([&out](uint32_t v, bool json) {
+        if (json) out.push_back(v);
+    });
+    if (!sd_.list(dir, visitor)) return false;
+    for (size_t i = 1; i < out.size(); ++i)
+        for (size_t j = i; j > 0 && out[j - 1] > out[j]; --j) std::swap(out[j - 1], out[j]);
+    return true;
+}
+
+bool Library::highestNumber(const char *app, uint32_t &top) {
+    top = 0;
+    char dir[kPathMax];
+    std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
+    if (!sd_.exists(dir)) return true;
+    auto visitor = numbers([&top](uint32_t v, bool) {
+        if (v > top) top = v;
+    });
+    return sd_.list(dir, visitor);
+}
+
+bool Library::removeOrphans(const char *app, size_t &removed) {
+    removed = 0;
+    char dir[kPathMax];
+    std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
+    if (!sd_.exists(dir)) return true;
+    std::vector<uint32_t> bins, jsons;
+    auto visitor = numbers([&](uint32_t v, bool json) { (json ? jsons : bins).push_back(v); });
+    if (!sd_.list(dir, visitor)) return false;
+    for (uint32_t b : bins) {
+        bool paired = false;
+        for (uint32_t j : jsons) paired = paired || j == b;
+        if (paired) continue;
+        char path[kPathMax];
+        genPath(path, app, b, ".bin");
+        if (!sd_.remove(path)) return false;
+        ++removed;
+    }
+    return true;
+}
+
+Status Library::readGeneration(const char *app, uint32_t gen, ByteSink &sink, uint32_t &size) {
+    if (!sd_.present()) return Status::NoSd;
+    char path[kPathMax];
+    genPath(path, app, gen, ".bin");
+    return sd_.read(path, sink, size) ? Status::Ok : gone(Status::GenerationCorrupt);
+}
+
+Status Library::writeGeneration(
+    const char *app, uint32_t gen, const Format &format, const Region &data, ByteSource &src,
+    const Digest &sha, uint32_t session
+) {
+    if (!sd_.present()) return Status::NoSd;
+    char dir[kPathMax], bin[kPathMax], side[kPathMax];
+    std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
+    genPath(bin, app, gen, ".bin");
+    genPath(side, app, gen, ".json");
+    // A number is used once: never write over a copy (or the sidecar of one) already there.
+    if (sd_.exists(bin) || sd_.exists(side)) return Status::CaptureFailed;
+    if (!sd_.makeDirs(dir)) return gone(Status::CaptureFailed);
+    if (!sd_.write(bin, src, data.size)) return dropFile(bin);
+    // Read the file back in full: what the card returns must be what flash held.
+    Digest back;
+    uint32_t size = 0;
+    if (hashFile(bin, back, size) != Status::Ok || size != data.size || back != sha) return dropFile(bin);
+    char hex[65];
+    digestToHex(sha, hex);
+    char json[400];
+    int n = std::snprintf(
+        json,
+        sizeof json,
+        "{\"schema\":1,\"app_id\":\"%s\",\"format\":\"%s\",\"label\":\"%s\",\"subtype\":%u,\"size\":%lu,"
+        "\"gen\":%lu,\"sha256\":\"%s\",\"session\":%lu}",
+        app,
+        format.s,
+        data.label,
+        unsigned(data.subtype),
+        (unsigned long)data.size,
+        (unsigned long)gen,
+        hex,
+        (unsigned long)session
+    );
+    if (n <= 0 || size_t(n) >= sizeof json) return dropFile(bin);
+    TextSource text(json);
+    if (!sd_.write(side, text, uint32_t(n))) {
+        sd_.remove(side);
+        return dropFile(bin);
+    }
+    Generation g;
+    if (verifyGeneration(app, gen, data, g) != Status::Ok || g.sha != sha || g.format != format) {
+        sd_.remove(side);
+        return dropFile(bin);
+    }
+    return Status::Ok;
+}
+
+bool Library::removeGeneration(const char *app, uint32_t gen) {
+    char path[kPathMax];
+    genPath(path, app, gen, ".json");
+    // The sidecar goes first: without it the file is no longer a generation.
+    if (sd_.exists(path) && !sd_.remove(path)) return false;
+    genPath(path, app, gen, ".bin");
+    return !sd_.exists(path) || sd_.remove(path);
+}
+
+} // namespace lc
+#endif
