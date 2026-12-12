@@ -25,3 +25,17 @@ c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefin
   "$tree"/src/lifecycle/lc_engine.cpp "$tree"/src/lifecycle/lc_guard.cpp "$tree"/src/lifecycle/lc_choices.cpp \
   "$here/test_lifecycle.cpp" -o "$work/test_lifecycle" || exit 2
 "$work/test_lifecycle"
+status=$?
+# Legacy wiring: stock backup_manager.cpp, unmodified, against the backup_manager fakes and the
+# real fence decisions. The fakes must shadow the real headers, so the sources are copied first.
+legacy="$work/legacy"
+mkdir -p "$legacy"
+cp -R "$here/../backup_manager/fakes/." "$legacy/"
+cp "$tree/src/backup_manager.cpp" "$tree/src/backup_manager.h" "$legacy/"
+c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+  -DARDUINO=1 -DARDUINOJSON_ENABLE_PROGMEM=0 -DLAUNCHER_LIFECYCLE=1 \
+  -I"$legacy" -I"$aj" -I"$tree/src" -I"$tree/src/lifecycle" \
+  "$legacy/backup_manager.cpp" "$tree"/src/lifecycle/lc_guard.cpp "$tree"/src/lifecycle/lc_layout.cpp \
+  "$here/test_legacy_backup.cpp" -o "$work/test_legacy" || exit 2
+"$work/test_legacy" || status=1
+exit $status

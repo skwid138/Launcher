@@ -3,6 +3,7 @@
 #include "ble_bonds.h"
 #include "display.h"
 #include "idf/launcher_platform.h"
+#include "lifecycle/lc_guard.h"
 #include "mykeyboard.h"
 #include "nvs_helpers.h"
 #include "settings.h"
@@ -333,6 +334,9 @@ String launcherSelectedBootAppName() {
 }
 bool launcherBootCurrentApp() {
     if (!bootToApp) return false;
+    // The countdown's restart boots otadata's choice: not while a managed operation is pending, the
+    // record is unusable, or the selected managed app doesn't own its data.
+    if (!lcAllowAutoLaunch()) return false;
     std::vector<LauncherAppMetadata> apps = launcherListInstalledApps();
     if (apps.empty()) return false;
     return true;
@@ -482,6 +486,11 @@ bool launcherBootAppByLabel(const char *label) {
 
 bool launcherDeleteAppByLabel(const char *label) {
     if (!label || !label[0]) return reportAppNotFound();
+    // Delete clears otadata, erases and compacts: never on a managed layout.
+    if (!lcAllowTableWrite("delete")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return false;
+    }
 
     LauncherPartitionTable table;
     String error;

@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "idf/idf_update.h"
 #include "idf/launcher_platform.h"
+#include "lifecycle/lc_guard.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
 #include "partition_table_model.h"
@@ -635,6 +636,12 @@ bool findFreeSliderRange(
 }
 
 bool wipeFlashMemory() {
+    // It would drop every unprotected entry (the managed slots and the record among them) and
+    // clear the app registry first; refuse before either.
+    if (!lcAllowTableWrite("wipe")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return false;
+    }
     if (!confirmAction("Wipe flash memory?")) return false;
 
     String error;
@@ -959,6 +966,10 @@ void dumpPartition(const char *partitionLabel, const char *outputPath) {
         launcherConsolePrintf("Partição %s não encontrada\n", partitionLabel);
         return;
     }
+    if (!lcAllowBackupRead(partition->address, partition->size, "partition backup")) {
+        displayError(LC_REFUSED_DATA);
+        return;
+    }
 
     setupSdCard();
     if (!SDM.exists("/bkp")) SDM.mkdir("/bkp");
@@ -1114,7 +1125,9 @@ void partitionCrawler() {
 
     ESP_LOGI(TAG, "Writing 0x00 to first byte of the running partition (break OTA0 Launcher)");
     uint8_t zero_byte = 0x00;
-    esp_err_t err = esp_partition_write(running_partition, 0, &zero_byte, 1);
+    esp_err_t err = lcAllowRangeWrite(running_partition->address, 1, "crawler")
+                        ? esp_partition_write(running_partition, 0, &zero_byte, 1)
+                        : ESP_FAIL;
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to write 0x00 to the first byte of the running partition");
@@ -1186,6 +1199,11 @@ bool attachPartition(const String &_from, String _to) {
             suffix++;
         }
 
+        if (!lcAllowSdPathChange(new_path.c_str(), "associate")) {
+            displayError(LC_REFUSED_STATE);
+            original.close();
+            return false;
+        }
         File rebuilt = SDM.open(new_path, FILE_WRITE, true);
         if (!rebuilt) {
             displayError("Can't create target");
@@ -1269,6 +1287,10 @@ bool attachPartition(const String &_from, String _to) {
         offset = spiffs_offset;
     }
 
+    if (!lcAllowSdPathChange(_to.c_str(), "associate")) {
+        displayError(LC_REFUSED_STATE);
+        return false;
+    }
     File target = SDM.open(_to, FILE_WRITE);
     if (!target) {
         displayError("Can't reopen target");

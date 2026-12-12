@@ -10,6 +10,7 @@
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
 #include "install_shared.h"
+#include "lifecycle/lc_guard.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
 #include "nvs.h"
@@ -843,6 +844,7 @@ bool beginUploadTarget(File &file, const String &filename, const String &folder,
     if (!update) {
         launcherConsolePrintf("File: %s/%s\n", destFolder.c_str(), effectiveFilename.c_str());
         String fullPath = destFolder + "/" + effectiveFilename;
+        if (!lcAllowSdPathChange(fullPath.c_str(), "web upload")) return false;
         String dirPath = fullPath.substring(0, fullPath.lastIndexOf("/"));
         if (dirPath.length() > 0) createDirRecursive(dirPath);
         file = SDM.open(fullPath, "w");
@@ -1179,7 +1181,10 @@ esp_err_t renameHandler(httpd_req_t *req) {
     String fileName = params.get("fileName");
     String filePath = params.get("filePath");
     String filePath2 = filePath.substring(0, filePath.lastIndexOf('/') + 1) + fileName;
-    if (!setupSdCard()) sendText(req, "text/plain", "Fail starting SD Card.");
+    if (!lcAllowSdPathChange(filePath.c_str(), "web rename") ||
+        !lcAllowSdPathChange(filePath2.c_str(), "web rename"))
+        sendText(req, 400, "text/plain", LC_REFUSED_STATE);
+    else if (!setupSdCard()) sendText(req, "text/plain", "Fail starting SD Card.");
     else if (SDM.rename(filePath, filePath2))
         sendText(req, "text/plain", filePath + " renamed to " + filePath2);
     else sendText(req, "text/plain", "Fail renaming file.");
@@ -1188,6 +1193,10 @@ esp_err_t renameHandler(httpd_req_t *req) {
 
 esp_err_t otaHandler(httpd_req_t *req) {
     if (!checkUserWebAuth(req)) return ESP_OK;
+    if (!lcAllowInstall("web install")) {
+        sendText(req, 400, "text/plain", LC_REFUSED_LAYOUT);
+        return ESP_OK;
+    }
     WebParamMap params = readParams(req);
     if (params.has("update")) {
         clearWebInstallContext();
@@ -1368,6 +1377,11 @@ esp_err_t fileHandler(httpd_req_t *req) {
         return ESP_OK;
     }
 
+    if ((fileAction == "create" || fileAction == "delete") &&
+        !lcAllowSdPathChange(fileName.c_str(), "web file")) {
+        sendText(req, 400, "text/plain", LC_REFUSED_STATE);
+        return ESP_OK;
+    }
     if (!SDM.exists(fileName)) {
         if (fileAction == "create") {
             if (!SDM.mkdir(fileName)) sendText(req, "text/plain", "FAIL creating folder: " + fileName);
@@ -1423,6 +1437,10 @@ esp_err_t editfileHandler(httpd_req_t *req) {
         String body;
         if (!receiveBody(req, body, 32768)) {
             sendText(req, 400, "text/plain", "Too large");
+            return ESP_OK;
+        }
+        if (!lcAllowSdPathChange(fileName.c_str(), "web edit")) {
+            sendText(req, 400, "text/plain", LC_REFUSED_STATE);
             return ESP_OK;
         }
         File file = SDM.open(fileName, "w");
@@ -1897,7 +1915,7 @@ String webBackupPartitionRaw(const LauncherPartitionEntry &entry) {
 
     const esp_partition_t *partition =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, entry.label);
-    if (!partition) return "";
+    if (!partition || !lcAllowBackupRead(partition->address, partition->size, "web backup")) return "";
 
     String base = String("/bkp/") + entry.label;
     String output = base + ".bin";
