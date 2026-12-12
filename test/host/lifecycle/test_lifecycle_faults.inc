@@ -346,7 +346,8 @@ static void test_every_cut_during_abort_keeps_data_and_finishes() {
             if (!r.pending() || (r.op.phase != Phase::Leaving && r.op.phase != Phase::Captured)) continue;
             ++starts;
             const std::string outgoing = r.op.outgoing.s;
-            for (long j = 0;; ++j) {
+            for (long k2 = 0;; ++k2) {
+                const long j = k2 / 2; // each cut with and without SD revert
                 World w = w0;
                 bool cut = cutDuring(j, [&] {
                     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -355,7 +356,7 @@ static void test_every_cut_during_abort_keeps_data_and_finishes() {
                 });
                 if (!cut) break;
                 ++cuts;
-                w.reboot(j % 2);
+                w.reboot(k2 % 2);
                 std::string why;
                 if (!stepInvariants(w, steps[i], want, keep, why)) {
                     CHECK(!"invariant after a cut during abort");
@@ -377,7 +378,9 @@ static void test_every_cut_during_abort_keeps_data_and_finishes() {
             }
         }
     }
-    std::printf("    %ld cuts during abort from %ld pending states\n", cuts, starts);
+    std::printf(
+        "    %ld cuts during abort (each with and without SD revert) from %ld pending states\n", cuts, starts
+    );
     CHECK(cuts > 0);
 }
 
@@ -417,7 +420,8 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
         const World base = worldNeedingRecovery(b1, v1);
         CHECK(recordOf(const_cast<World &>(base)).op.phase == Phase::Writing);
         const std::vector<uint8_t> want = fresh ? blank() : v1;
-        for (long j = 0;; ++j) {
+        for (long k = 0;; ++k) {
+            const long j = k / 2; // each cut with and without SD revert
             World w = base;
             bool cut = cutDuring(j, [&] {
                 Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -429,7 +433,7 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
                 break;
             }
             ++cuts;
-            w.reboot(j % 2);
+            w.reboot(k % 2);
             if (w.head() == 0xE9) {
                 bool ok = (w.slotApp() == "alpha" && w.data() == w.latest["alpha"]) ||
                           (w.slotApp() == "bravo" && w.data() == want);
@@ -448,7 +452,7 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
             }
         }
     }
-    std::printf("    %ld cuts during recover\n", cuts);
+    std::printf("    %ld cuts during recover (each with and without SD revert)\n", cuts);
     CHECK(cuts > 0);
 }
 
@@ -517,12 +521,15 @@ struct PruneScenario {
     }
 };
 
-// Every single cut during prune: the latest copy and every kept one survive, no sidecar is left
-// without its copy, and a retry offers only what was confirmed and finishes the job.
+// Every single cut during prune, each with and without SD revert of the session's writes (a cut
+// between the two removals of one copy must be seen in the durable world too): the latest copy and
+// every kept one survive, no sidecar is left without its copy, and a retry offers only what was
+// confirmed and finishes the job.
 static void test_every_cut_during_prune_keeps_the_latest_copy() {
     PruneScenario sc;
     long cuts = 0;
-    for (long j = 0;; ++j) {
+    for (long k = 0;; ++k) {
+        const long j = k / 2;
         World w = sc.base;
         size_t removed = 0;
         bool cut = cutDuring(j, [&] {
@@ -530,17 +537,17 @@ static void test_every_cut_during_prune_keeps_the_latest_copy() {
             e.load();
             pruneApp(e, "alpha", 2, removed);
         });
-        w.reboot(j % 2);
+        w.reboot(k % 2);
         CHECK(sc.keptIntact(w) && sc.noStrandedSidecar(w));
         if (!cut) break;
         ++cuts;
         std::string why;
         if (!sc.retryFinishes(w, why)) {
             CHECK(!"prune did not finish after a cut");
-            std::fprintf(stderr, "    j=%ld: %s\n", j, why.c_str());
+            std::fprintf(stderr, "    j=%ld revert=%ld: %s\n", j, k % 2, why.c_str());
         }
     }
-    std::printf("    %ld cuts during prune\n", cuts);
+    std::printf("    %ld cuts during prune (each with and without SD revert)\n", cuts);
     CHECK(cuts > 0);
 }
 
