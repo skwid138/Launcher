@@ -1,31 +1,6 @@
 // Prune: the owner's confirmation and what a partly failed prune reports (included by
 // test_lifecycle.cpp). The fault searches over prune are in test_lifecycle_faults.inc.
 
-// What the confirmation screen was handed, and the owner's answer.
-struct Asked {
-    int calls = 0;
-    bool answer = false;
-    std::vector<PrunePlan> shown;
-    std::function<void()> meanwhile; // runs while the list is on screen
-};
-static bool ask(const std::vector<PrunePlan> &plans, void *ctx) {
-    Asked *a = static_cast<Asked *>(ctx);
-    ++a->calls;
-    a->shown = plans;
-    if (a->meanwhile) a->meanwhile();
-    return a->answer;
-}
-
-static std::vector<AppId> appIds(std::initializer_list<const char *> names) {
-    std::vector<AppId> out;
-    for (const char *n : names) {
-        AppId a;
-        a.set(n);
-        out.push_back(a);
-    }
-    return out;
-}
-
 static std::vector<uint32_t> saves(World &w, const char *app, uint32_t from, uint32_t to) {
     std::vector<uint32_t> g;
     for (uint32_t v = from; v <= to; ++v) {
@@ -376,41 +351,166 @@ static void test_prune_rechecks_the_record_after_the_answer() {
     }
 }
 
-// A card pulled while a confirmed copy is re-checked or removed: that copy is never reported as
-// removed, nothing after it is tried, and a retry with the card back finishes.
+// A card pulled while the list is shown, while a confirmed copy's sidecar is read again, or as the
+// card reports its removal done; and the same with the device's sticky mount (no card detect: the
+// card stays "present" and every access fails). No copy is reported removed, nothing after it is
+// tried, and a retry with the card back finishes.
 static void test_a_card_pulled_mid_prune_is_never_reported_as_removed() {
-    for (int during = 0; during < 2; ++during) {
+    const char *when[] = {
+        "while the list is shown", "while the sidecar is read again", "as its removal is reported"
+    };
+    for (int sticky = 0; sticky < 2; ++sticky)
+        for (int at = 0; at < 3; ++at) {
+            World w;
+            adopt(w, "alpha");
+            std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
+            w.sd.stickyMount = sticky;
+            const auto before = w.sd.files;
+            const std::string side = genFile("alpha", g[0], ".json");
+            bool armed = false;
+            auto pull = [&](const std::string &p) {
+                if (!armed || p != side) return false;
+                w.sd.inserted = false;
+                return true;
+            };
+            if (at == 1) w.sd.failRead = pull;
+            if (at == 2) w.sd.staleRemove = pull;
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            e.load();
+            Asked a;
+            a.answer = true;
+            a.meanwhile = [&] {
+                armed = true;
+                if (at == 0) w.sd.inserted = false;
+            };
+            std::vector<PrunePlan> plans;
+            const Status s = e.prune(appIds({"alpha"}), 2, ask, &a, plans);
+            bool ok = s == (sticky ? Status::PruneIncomplete : Status::NoSd) && plans.size() == 1 &&
+                      plans[0].items.size() == 2;
+            if (ok) {
+                ok = plans[0].items[0].result == (at == 2 ? PruneResult::Unknown : PruneResult::NotTried) &&
+                     plans[0].items[1].result == PruneResult::NotTried;
+            }
+            armed = false;
+            w.sd.inserted = true;
+            ok = ok && w.sd.files == before;
+            size_t removed = 0;
+            ok = ok && pruneApp(e, "alpha", 2, removed) == Status::Ok && removed == 2 &&
+                 !onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[1], ".bin") &&
+                 verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]);
+            if (!ok) {
+                CHECK(!"a pulled card was misreported");
+                std::fprintf(stderr, "    sticky=%d %s: %s\n", sticky, when[at], statusText(s));
+            }
+        }
+}
+
+// What the card shows comes only from complete listings: exists() answering "absent" for files
+// that are there changes nothing, a refused removal followed by a failed listing is reported as
+// unknown (never removed), and a sidecar that can't be read again stops the prune.
+static void test_prune_trusts_only_complete_listings() {
+    {
+        World w;
+        adopt(w, "alpha");
+        std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
+        w.sd.blindExists = [&](const std::string &p) { return p.find("/lc/state/") == 0; };
+        size_t removed = 0;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok && removed == 2);
+        CHECK(!onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[0], ".bin"));
+        CHECK(!onCard(w, "alpha", g[1], ".json") && !onCard(w, "alpha", g[1], ".bin"));
+        CHECK(savedState(w, "alpha", g[2]) && verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]));
+    }
+    for (int fault = 0; fault < 2; ++fault) {
         World w;
         adopt(w, "alpha");
         std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
         const std::string side = genFile("alpha", g[0], ".json");
-        bool armed = false;
-        auto pull = [&](const std::string &p) {
-            if (!armed || p != side) return false;
-            w.sd.inserted = false;
-            return true;
-        };
-        if (during) w.sd.staleRemove = pull; // pulled as the card reports the removal done
-        else w.sd.failRead = pull;           // pulled while the sidecar is read again
+        bool armed = false, refused = false;
+        if (fault == 0) { // the sidecar removal is refused, then the card can't be listed
+            w.sd.failRemove = [&](const std::string &p) { return p == side && (refused = true); };
+            w.sd.failList = [&](const std::string &) { return refused; };
+        } else { // the sidecar can't be read again (the card stays)
+            w.sd.failRead = [&](const std::string &p) { return armed && p == side; };
+        }
+        const auto before = w.sd.files;
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
         e.load();
         Asked a;
         a.answer = true;
         a.meanwhile = [&] { armed = true; };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::NoSd);
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
         CHECK(plans.size() == 1 && plans[0].items.size() == 2);
         if (plans.size() == 1 && plans[0].items.size() == 2) {
-            CHECK(plans[0].items[0].result == (during ? PruneResult::Failed : PruneResult::NotTried));
+            CHECK(plans[0].items[0].result == (fault ? PruneResult::NotTried : PruneResult::Unknown));
             CHECK(plans[0].items[1].result == PruneResult::NotTried);
         }
-        armed = false;
+        CHECK(w.sd.files == before);
+    }
+}
+
+// The latest kept state's file is never offered, even with its sidecar lost: it holds the owner's
+// newest saved bytes.
+static void test_prune_never_offers_the_latest_copy_without_its_sidecar() {
+    World w;
+    adopt(w, "alpha");
+    std::vector<uint32_t> g = saves(w, "alpha", 2, 4);
+    w.sd.files.erase(genFile("alpha", g[2], ".json"));
+    w.sd.settle();
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    Asked a;
+    a.answer = true;
+    std::vector<PrunePlan> plans;
+    CHECK(e.prune(appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
+    for (const PrunePlan &p : a.shown)
+        for (const PruneItem &i : p.items) CHECK(i.gen != g[2]);
+    CHECK(onCard(w, "alpha", g[2], ".bin") && !onCard(w, "alpha", g[0], ".bin"));
+}
+
+// An error while planning returns no list (nobody was asked about any copy); a card pulled after
+// every copy went still reports them removed.
+static void test_prune_reports_only_what_the_owner_was_asked_about() {
+    {
+        World w;
+        adopt(w, "alpha");
+        saves(w, "alpha", 2, 5);
+        w.sd.dirs.insert("/lc/state/bravo");
+        int bravo = 0;
+        w.sd.failList = [&](const std::string &d) { return d == "/lc/state/bravo" && ++bravo == 2; };
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha", "bravo"}), 2, ask, &a, plans) == Status::CaptureFailed);
+        CHECK(plans.empty() && a.calls == 0);
+    }
+    {
+        World w;
+        adopt(w, "alpha");
+        std::vector<uint32_t> g = saves(w, "alpha", 2, 4);
+        bool armed = false;
+        int n = 0;
+        w.sd.failList = [&](const std::string &) { // the card goes after the last listing
+            if (armed && ++n == 5) w.sd.inserted = false;
+            return false;
+        };
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        a.meanwhile = [&] { armed = true; };
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok && !w.sd.inserted);
+        CHECK(
+            plans.size() == 1 && plans[0].items.size() == 1 &&
+            plans[0].items[0].result == PruneResult::Removed
+        );
         w.sd.inserted = true;
-        CHECK(savedState(w, "alpha", g[0]) && savedState(w, "alpha", g[1]));
-        size_t removed = 0;
-        CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok && removed == 2);
-        CHECK(!onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[1], ".bin"));
-        CHECK(verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]));
+        CHECK(!onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[0], ".bin"));
     }
 }
 
@@ -422,4 +522,7 @@ static void test_a_card_pulled_mid_prune_is_never_reported_as_removed() {
         T(test_prune_leaves_what_changed_while_the_list_was_shown),                                          \
         T(test_prune_lists_unfinished_copies_in_order_and_skips_unreadable_ones),                            \
         T(test_prune_rechecks_the_record_after_the_answer),                                                  \
-        T(test_a_card_pulled_mid_prune_is_never_reported_as_removed),
+        T(test_a_card_pulled_mid_prune_is_never_reported_as_removed),                                        \
+        T(test_prune_trusts_only_complete_listings),                                                         \
+        T(test_prune_never_offers_the_latest_copy_without_its_sidecar),                                      \
+        T(test_prune_reports_only_what_the_owner_was_asked_about),

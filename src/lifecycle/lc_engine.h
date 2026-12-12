@@ -42,11 +42,12 @@ namespace lc {
 
 // A prune, as the owner confirms it and as it ended. Not persisted.
 enum class PruneResult : uint8_t {
-    NotTried, // not attempted (the owner has not confirmed, or an earlier removal failed)
+    NotTried, // not attempted: unconfirmed, an earlier item failed, or the card could not be read
     Removed,  // neither of its files is on the card any more
-    Failed,   // the card did not remove it: still there as shown (unknown if the card was pulled)
+    Failed,   // a listing shows it still there: still a saved state (or unfinished copy) as shown
     FileLeft, // its sidecar went, its copy file stayed: no longer a saved state; offered again
     Changed,  // no longer what the owner was shown (or now the latest kept state): left alone
+    Unknown,  // removal attempted, but the card could not be listed afterwards: state unknown
 };
 struct PruneItem {
     uint32_t gen;    // the number its files are named by
@@ -104,17 +105,17 @@ public:
     Status recover(Choice choice, uint32_t gen);
     // What a prune of `app` would remove, removing nothing: verified generations beyond the
     // newest `keep`, never the one holding its latest kept state, and the files of failed
-    // attempts (a copy without a sidecar, offered only when it reads). Never with an operation
-    // pending.
+    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
+    // state's). Never with an operation pending.
     Status planPrune(const char *app, size_t keep, PrunePlan &plan);
     // The owner's prune. Plans every app in `apps`, hands the whole list to `ask`, and removes
     // nothing unless `ask` returns true for exactly that list (the menu returns true only for its
     // explicit "Remove" line; cancel, Esc and leaving the screen remove nothing). Then removes the
     // items in order, each only if it is still what was shown, and stops at the first one the
-    // card fails to remove; each item's result says what the card holds now. Returns Ok with
-    // `plans` empty when there is nothing to remove, Declined when the owner said no, Ok when
-    // every item went, PruneIncomplete or NoSd otherwise. Nothing is recorded: a retry plans
-    // afresh from the card.
+    // card fails to remove or can't show; each item's result says what a complete listing of the
+    // card shows now. Returns Ok with `plans` empty when there is nothing to remove, Declined when
+    // the owner said no, Ok when every item went, PruneIncomplete or NoSd otherwise; on an error
+    // before the question, `plans` is empty. Nothing is recorded: a retry plans afresh.
     using PruneAsk = bool (*)(const std::vector<PrunePlan> &plans, void *ctx);
     Status prune(
         const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
