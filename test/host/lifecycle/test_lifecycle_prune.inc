@@ -299,9 +299,127 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     }
 }
 
+// Unfinished copies are listed by number whatever the card's order; one that can't be read is
+// never offered (its size is unknown) and stays on the card.
+static void test_prune_lists_unfinished_copies_in_order_and_skips_unreadable_ones() {
+    World w;
+    adopt(w, "alpha");
+    const uint32_t g = saveNow(w);
+    const uint32_t a = g + 3, b = g + 5, c = g + 7;
+    w.sd.files[genFile("alpha", a, ".bin")] = pattern(6, 100);
+    w.sd.files[genFile("alpha", b, ".bin")] = pattern(7, 200);
+    w.sd.files[genFile("alpha", c, ".bin")] = pattern(8, 300);
+    w.sd.failRead = [&](const std::string &p) { return p == genFile("alpha", b, ".bin"); };
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    Asked q;
+    std::vector<PrunePlan> plans;
+    CHECK(e.prune(appIds({"alpha"}), 1, ask, &q, plans) == Status::Declined);
+    CHECK(q.shown.size() == 1 && q.shown[0].items.size() == 2);
+    if (q.shown.size() == 1 && q.shown[0].items.size() == 2) {
+        CHECK(q.shown[0].items[0].gen == a && q.shown[0].items[0].size == 100);
+        CHECK(q.shown[0].items[1].gen == c && q.shown[0].items[1].size == 300);
+    }
+    q.answer = true;
+    CHECK(e.prune(appIds({"alpha"}), 1, ask, &q, plans) == Status::Ok);
+    CHECK(!onCard(w, "alpha", a, ".bin") && onCard(w, "alpha", b, ".bin") && !onCard(w, "alpha", c, ".bin"));
+}
+
+// The record is read again after the answer: a record that now marks a listed copy as the latest
+// keeps that copy; a record that is no longer usable stops the prune before anything goes.
+static void test_prune_rechecks_the_record_after_the_answer() {
+    World base;
+    adopt(base, "alpha");
+    std::vector<uint32_t> g = saves(base, "alpha", 2, 5);
+    base.sd.settle();
+    {
+        World w = base;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        a.meanwhile = [&] { // another writer marks g[0] as alpha's latest copy
+            Record r = recordOf(w);
+            for (LatestMark &m : r.marks)
+                if (m.app.equals("alpha"))
+                    m.gen = GenRef{g[0], sha(w.sd.files[genFile("alpha", g[0], ".bin")])};
+            Digest fp;
+            std::memcpy(fp.b, w.flash.mem.data() + kRec + 12, 32);
+            RecordStore st(w.flash, w.hasher, kRec, 8, fp);
+            Record cur;
+            CHECK(st.load(cur) == RecordLoad::Ok && st.store(r));
+            e.load();
+        };
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
+        CHECK(plans.size() == 1 && plans[0].items.size() == 2);
+        if (plans.size() == 1 && plans[0].items.size() == 2) {
+            CHECK(plans[0].items[0].gen == g[0] && plans[0].items[0].result == PruneResult::Changed);
+            CHECK(plans[0].items[1].result == PruneResult::Removed);
+        }
+        CHECK(savedState(w, "alpha", g[0]));
+    }
+    {
+        World w = base;
+        const auto before = w.sd.files;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        a.meanwhile = [&] { // the record region is erased meanwhile
+            std::fill(w.flash.mem.begin() + kRec, w.flash.mem.begin() + kRec + kRecSize, 0xFF);
+            e.load();
+        };
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::RecordBlank);
+        CHECK(w.sd.files == before);
+    }
+}
+
+// A card pulled while a confirmed copy is re-checked or removed: that copy is never reported as
+// removed, nothing after it is tried, and a retry with the card back finishes.
+static void test_a_card_pulled_mid_prune_is_never_reported_as_removed() {
+    for (int during = 0; during < 2; ++during) {
+        World w;
+        adopt(w, "alpha");
+        std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
+        const std::string side = genFile("alpha", g[0], ".json");
+        bool armed = false;
+        auto pull = [&](const std::string &p) {
+            if (!armed || p != side) return false;
+            w.sd.inserted = false;
+            return true;
+        };
+        if (during) w.sd.staleRemove = pull; // pulled as the card reports the removal done
+        else w.sd.failRead = pull;           // pulled while the sidecar is read again
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        a.meanwhile = [&] { armed = true; };
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::NoSd);
+        CHECK(plans.size() == 1 && plans[0].items.size() == 2);
+        if (plans.size() == 1 && plans[0].items.size() == 2) {
+            CHECK(plans[0].items[0].result == (during ? PruneResult::Failed : PruneResult::NotTried));
+            CHECK(plans[0].items[1].result == PruneResult::NotTried);
+        }
+        armed = false;
+        w.sd.inserted = true;
+        CHECK(savedState(w, "alpha", g[0]) && savedState(w, "alpha", g[1]));
+        size_t removed = 0;
+        CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok && removed == 2);
+        CHECK(!onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[1], ".bin"));
+        CHECK(verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]));
+    }
+}
+
 #define LC_PRUNE_TESTS                                                                                       \
     T(test_prune_removes_nothing_unless_the_owner_confirms_the_list),                                        \
         T(test_prune_screens_confirm_only_on_the_remove_line),                                               \
         T(test_prune_stops_at_a_failed_removal_and_a_retry_finishes),                                        \
         T(test_a_removal_the_card_does_not_carry_out_is_never_reported),                                     \
-        T(test_prune_leaves_what_changed_while_the_list_was_shown),
+        T(test_prune_leaves_what_changed_while_the_list_was_shown),                                          \
+        T(test_prune_lists_unfinished_copies_in_order_and_skips_unreadable_ones),                            \
+        T(test_prune_rechecks_the_record_after_the_answer),                                                  \
+        T(test_a_card_pulled_mid_prune_is_never_reported_as_removed),
