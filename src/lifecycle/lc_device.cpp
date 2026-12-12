@@ -11,6 +11,9 @@
 #include "sd_functions.h"
 #include <FS.h>
 #include <SD.h>
+#include <cerrno>
+#include <cstdio>
+#include <dirent.h>
 #include <esp_app_format.h>
 #include <esp_attr.h>
 #include <esp_flash.h>
@@ -88,11 +91,13 @@ public:
 // means only that the card took the bytes; the engine reads everything back.
 class SdStorage : public Storage {
 public:
+    // Stays true after the card is pulled: the slot has no card detect.
     bool present() override { return sdcardMounted || setupSdCard(); }
     int64_t freeBytes() override {
         uint64_t total = SDM.totalBytes(), used = SDM.usedBytes();
         return total >= used && total ? int64_t(total - used) : -1;
     }
+    // fopen-based: an I/O error reads as "absent". The prune never relies on it (lc_store).
     bool exists(const char *p) override { return present() && SDM.exists(p); }
     bool read(const char *p, ByteSink &sink, uint32_t &size) override {
         if (!present()) return false;
@@ -141,16 +146,29 @@ public:
         }
         return true;
     }
+    // Complete or false (lc_ports.h): the lifecycle takes a name missing from a successful listing
+    // as proof that the file is gone. Arduino's directory iterator ends silently on an entry it
+    // can't open or a failing readdir(), which would pass for a complete listing, so this reads
+    // the directory through the VFS and checks errno (FatFs re-checks the card on opendir).
     bool list(const char *dir, NameVisitor &visit) override {
-        if (!present()) return false;
-        File d = SDM.open(dir);
-        if (!d || !d.isDirectory()) return false;
-        for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-            visit.visit(f.name());
-            f.close();
+        const char *mount = present() ? SDM.mountpoint() : nullptr;
+        if (!mount) return false;
+        char path[kPathMax + 16];
+        const int n = std::snprintf(path, sizeof path, "%s%s", mount, dir);
+        if (n <= 0 || size_t(n) >= sizeof path) return false;
+        DIR *d = opendir(path);
+        if (!d) return false;
+        bool ok = true;
+        for (;;) {
+            errno = 0;
+            struct dirent *e = readdir(d);
+            if (!e) {
+                ok = errno == 0;
+                break;
+            }
+            visit.visit(e->d_name);
         }
-        d.close();
-        return true;
+        return closedir(d) == 0 && ok;
     }
 };
 
