@@ -199,8 +199,8 @@ static void test_a_removal_the_card_does_not_carry_out_is_never_reported() {
 static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     World base;
     adopt(base, "alpha");
-    std::vector<uint32_t> g = saves(base, "alpha", 2, 6);
-    const uint32_t loose = g[4] + 3;
+    std::vector<uint32_t> g = saves(base, "alpha", 2, 7);
+    const uint32_t loose = g[5] + 3;
     base.sd.files[genFile("alpha", loose, ".bin")] = pattern(5, kDataSize);
     base.sd.settle();
     {
@@ -209,27 +209,36 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
         e.load();
         Asked a;
         a.answer = true;
-        a.meanwhile = [&] {
-            // g[0]'s sidecar now names other content; the loose copy got a sidecar.
-            std::vector<uint8_t> &side = w.sd.files[genFile("alpha", g[0], ".json")];
+        auto rewrite = [&](uint32_t gen, const std::string &from, const std::string &to) {
+            std::vector<uint8_t> &side = w.sd.files[genFile("alpha", gen, ".json")];
             std::string text(side.begin(), side.end());
-            const std::string old = hex(sha(w.sd.files[genFile("alpha", g[0], ".bin")]));
-            text.replace(text.find(old), old.size(), hex(sha(pattern(77, kDataSize))));
+            text.replace(text.find(from), from.size(), to);
             side.assign(text.begin(), text.end());
-            w.sd.files[genFile("alpha", loose, ".json")] = w.sd.files[genFile("alpha", g[1], ".json")];
+        };
+        a.meanwhile = [&] {
+            // g[0]'s sidecar now names other content, g[1]'s another partition size, g[2] lost its
+            // sidecar, and the loose copy got one.
+            rewrite(
+                g[0], hex(sha(w.sd.files[genFile("alpha", g[0], ".bin")])), hex(sha(pattern(77, kDataSize)))
+            );
+            rewrite(g[1], "\"size\":16384", "\"size\":8192");
+            w.sd.files.erase(genFile("alpha", g[2], ".json"));
+            w.sd.files[genFile("alpha", loose, ".json")] = w.sd.files[genFile("alpha", g[3], ".json")];
         };
         std::vector<PrunePlan> plans;
         CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
-        CHECK(plans.size() == 1 && plans[0].items.size() == 4);
-        if (plans.size() == 1 && plans[0].items.size() == 4) {
+        CHECK(plans.size() == 1 && plans[0].items.size() == 5);
+        if (plans.size() == 1 && plans[0].items.size() == 5) {
             CHECK(plans[0].items[0].result == PruneResult::Changed);
-            CHECK(plans[0].items[1].result == PruneResult::Removed);
-            CHECK(plans[0].items[2].result == PruneResult::Removed);
-            CHECK(plans[0].items[3].gen == loose && plans[0].items[3].result == PruneResult::Changed);
+            CHECK(plans[0].items[1].result == PruneResult::Changed);
+            CHECK(plans[0].items[2].result == PruneResult::Changed);
+            CHECK(plans[0].items[3].result == PruneResult::Removed);
+            CHECK(plans[0].items[4].gen == loose && plans[0].items[4].result == PruneResult::Changed);
         }
         CHECK(onCard(w, "alpha", g[0], ".bin") && onCard(w, "alpha", g[0], ".json"));
-        CHECK(onCard(w, "alpha", loose, ".bin") && !onCard(w, "alpha", g[1], ".bin"));
-        CHECK(verifiedCopyIs(w, "alpha", g[4], w.latest["alpha"]));
+        CHECK(onCard(w, "alpha", g[1], ".json") && onCard(w, "alpha", g[2], ".bin"));
+        CHECK(onCard(w, "alpha", loose, ".bin") && !onCard(w, "alpha", g[3], ".bin"));
+        CHECK(verifiedCopyIs(w, "alpha", g[5], w.latest["alpha"]));
     }
     {
         World w = base;
@@ -422,7 +431,7 @@ static void test_prune_trusts_only_complete_listings() {
         CHECK(!onCard(w, "alpha", g[1], ".json") && !onCard(w, "alpha", g[1], ".bin"));
         CHECK(savedState(w, "alpha", g[2]) && verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]));
     }
-    for (int fault = 0; fault < 2; ++fault) {
+    for (int fault = 0; fault < 3; ++fault) {
         World w;
         adopt(w, "alpha");
         std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
@@ -431,8 +440,10 @@ static void test_prune_trusts_only_complete_listings() {
         if (fault == 0) { // the sidecar removal is refused, then the card can't be listed
             w.sd.failRemove = [&](const std::string &p) { return p == side && (refused = true); };
             w.sd.failList = [&](const std::string &) { return refused; };
-        } else { // the sidecar can't be read again (the card stays)
+        } else if (fault == 1) { // the sidecar can't be read again (the card stays)
             w.sd.failRead = [&](const std::string &p) { return armed && p == side; };
+        } else { // the copy's removal is reported failed although it went (a stale cache could show this)
+            w.sd.silentRemove = [&](const std::string &p) { return p == genFile("alpha", g[0], ".bin"); };
         }
         const auto before = w.sd.files;
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -444,10 +455,11 @@ static void test_prune_trusts_only_complete_listings() {
         CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
         CHECK(plans.size() == 1 && plans[0].items.size() == 2);
         if (plans.size() == 1 && plans[0].items.size() == 2) {
-            CHECK(plans[0].items[0].result == (fault ? PruneResult::NotTried : PruneResult::Unknown));
+            CHECK(plans[0].items[0].result == (fault == 1 ? PruneResult::NotTried : PruneResult::Unknown));
             CHECK(plans[0].items[1].result == PruneResult::NotTried);
         }
-        CHECK(w.sd.files == before);
+        if (fault < 2) CHECK(w.sd.files == before);
+        else CHECK(!onCard(w, "alpha", g[0], ".bin") && savedState(w, "alpha", g[1]));
     }
 }
 
