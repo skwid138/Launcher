@@ -1,0 +1,45 @@
+# Fork only, not for upstream: runs every host test harness under test/host (each run.sh takes
+# the tree as its first argument and finds ArduinoJson in lib/ArduinoJson).
+name: Host tests
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "test/host/**"
+      - ".github/workflows/host-tests.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "test/host/**"
+      - ".github/workflows/host-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch ArduinoJson
+        run: git submodule update --init --depth 1 lib/ArduinoJson
+      - name: Run the harnesses
+        shell: bash
+        run: |
+          set -uo pipefail
+          status=0
+          found=0
+          for runner in test/host/*/run.sh; do
+            [ -f "$runner" ] || continue
+            found=1
+            echo "::group::$runner"
+            bash "$runner" . || status=1
+            echo "::endgroup::"
+          done
+          [ "$found" = 1 ] || echo "No harnesses under test/host"
+          exit "$status"
