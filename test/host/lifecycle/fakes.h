@@ -93,6 +93,11 @@ public:
     std::function<bool(const std::string &)> failRead;
     std::function<bool(const std::string &)> failRemove;  // fail (no cut) a remove of this path
     std::function<bool(const std::string &)> staleRemove; // report a remove done but keep the file
+    std::function<bool(const std::string &)> failList;    // fail a directory listing (I/O error)
+    std::function<bool(const std::string &)> blindExists; // exists() false although the file is there
+    // The device reports the card present once mounted, even after it is pulled (no card detect):
+    // with this set, a pulled card stays "present" while every access to it fails.
+    bool stickyMount = false;
 
     void settle() { durable = files; }
     // A power cut: with `revert`, every file written in this session returns to its durable state.
@@ -101,9 +106,12 @@ public:
         else durable = files;
     }
 
-    bool present() override { return inserted; }
+    bool present() override { return inserted || stickyMount; }
     int64_t freeBytes() override { return free; }
-    bool exists(const char *p) override { return inserted && (files.count(p) || dirs.count(p)); }
+    bool exists(const char *p) override {
+        if (blindExists && blindExists(p)) return false;
+        return inserted && (files.count(p) || dirs.count(p));
+    }
     bool read(const char *p, lc::ByteSink &sink, uint32_t &size) override {
         if (!inserted || !files.count(p) || (failRead && failRead(p))) return false;
         const std::vector<uint8_t> &v = files[p];
@@ -171,7 +179,7 @@ public:
         return true;
     }
     bool list(const char *dir, NameVisitor &v) override {
-        if (!inserted || !dirs.count(dir)) return false;
+        if (!inserted || !dirs.count(dir) || (failList && failList(dir))) return false;
         std::string prefix = std::string(dir) + "/";
         // FAT lists in directory-entry order, not sorted: hand names out newest-first-ish
         // (reverse), so nothing can rely on order.

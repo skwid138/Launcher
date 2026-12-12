@@ -77,6 +77,9 @@ public:
         virtual ~NameVisitor() = default;
         virtual void visit(const char *name) = 0;
     };
+    // True only when the whole directory was read without an error: a listing cut short must
+    // return false, because the lifecycle takes a name missing from a successful listing as proof
+    // that the file is gone (exists() can't tell "absent" from "unreadable").
     virtual bool list(const char *dir, NameVisitor &visit) = 0;
 };
 

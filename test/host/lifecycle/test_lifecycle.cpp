@@ -674,7 +674,9 @@ int main() {
 #undef T
     };
     int failed = 0;
+    const char *only = std::getenv("LC_ONLY"); // run only the tests whose name contains this
     for (auto &t : tests) {
+        if (only && !std::strstr(t.name, only)) continue;
         g_test = t.name;
         int before = g_failures;
         auto start = std::chrono::steady_clock::now();

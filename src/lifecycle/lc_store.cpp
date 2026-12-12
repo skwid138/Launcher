@@ -1,6 +1,7 @@
 #if defined(LAUNCHER_LIFECYCLE)
 #include "lc_store.h"
 #include <ArduinoJson.h>
+#include <cctype>
 #include <cstdio>
 
 namespace lc {
@@ -440,15 +441,49 @@ Status Library::writeGeneration(
     return Status::Ok;
 }
 
+bool Library::filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &copy) {
+    sidecar = copy = false;
+    char dir[kPathMax], side[kPathMax], bin[kPathMax];
+    std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
+    genPath(side, app, gen, ".json");
+    genPath(bin, app, gen, ".bin");
+    const char *sideName = std::strrchr(side, '/') + 1, *binName = std::strrchr(bin, '/') + 1;
+    struct Match : Storage::NameVisitor {
+        const char *side, *bin;
+        bool &hasSide, &hasBin;
+        Match(const char *s, const char *b, bool &hs, bool &hb) : side(s), bin(b), hasSide(hs), hasBin(hb) {}
+        static bool same(const char *a, const char *b) {
+            for (; *a && *b; ++a, ++b)
+                if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
+            return *a == *b;
+        }
+        void visit(const char *name) override {
+            const char *slash = std::strrchr(name, '/');
+            const char *base = slash ? slash + 1 : name;
+            hasSide = hasSide || same(base, side);
+            hasBin = hasBin || same(base, bin);
+        }
+    } match(sideName, binName, sidecar, copy);
+    return sd_.list(dir, match);
+}
+
 bool Library::removeGeneration(const char *app, uint32_t gen) {
+    // Only a complete listing is evidence: on the device exists() reads an I/O error as "absent".
+    // The sidecar goes first (without it the file is no longer a generation), and the copy is
+    // touched only once a listing shows the sidecar gone: a sidecar left without its copy would
+    // name a saved state that no longer exists.
+    bool side = false, copy = false;
     char path[kPathMax];
-    genPath(path, app, gen, ".json");
-    // The sidecar goes first: without it the file is no longer a generation. Only once the card
-    // shows it gone is the copy touched; a sidecar left without its copy would name a saved state
-    // that no longer exists.
-    if (sd_.exists(path) && (!sd_.remove(path) || sd_.exists(path))) return false;
-    genPath(path, app, gen, ".bin");
-    return !sd_.exists(path) || sd_.remove(path);
+    if (!filesOnCard(app, gen, side, copy)) return false;
+    if (side) {
+        genPath(path, app, gen, ".json");
+        if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || side) return false;
+    }
+    if (copy) {
+        genPath(path, app, gen, ".bin");
+        if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || copy) return false;
+    }
+    return true;
 }
 
 } // namespace lc
