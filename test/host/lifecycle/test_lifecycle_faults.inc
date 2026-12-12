@@ -452,42 +452,155 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
     CHECK(cuts > 0);
 }
 
-// Every single cut during prune: the latest copy and every kept one survive, and a second prune
-// finishes the job.
-static void test_every_cut_during_prune_keeps_the_latest_copy() {
+// The prune scenario shared by the searches below: four saved copies of alpha (the newest is its
+// latest) and a failed attempt; keeping two, the owner confirms the two oldest and the attempt.
+struct PruneScenario {
     World base;
-    adopt(base, "alpha");
     std::vector<uint32_t> gens;
-    for (uint32_t v = 2; v <= 5; ++v) {
-        base.run("alpha", v);
-        gens.push_back(saveNow(base));
+    std::map<std::string, std::vector<uint8_t>> done; // the card after a clean prune
+    std::vector<uint32_t> confirmed;                  // the numbers the owner confirms
+    size_t removes = 0;                               // SD removes in a clean prune
+    PruneScenario() {
+        adopt(base, "alpha");
+        for (uint32_t v = 2; v <= 5; ++v) {
+            base.run("alpha", v);
+            gens.push_back(saveNow(base));
+        }
+        base.sd.files[genFile("alpha", gens[3] + 9, ".bin")] = pattern(4, kDataSize);
+        base.sd.settle();
+        World w = base;
+        w.sd.failRemove = [this](const std::string &) { return ++removes, false; };
+        std::vector<PrunePlan> plans;
+        size_t removed = 0;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::Ok && removed == 3);
+        for (const PrunePlan &p : plans)
+            for (const PruneItem &i : p.items) confirmed.push_back(i.gen);
+        done = w.sd.files;
     }
-    base.sd.files[genFile("alpha", gens[3] + 9, ".bin")] = pattern(4, kDataSize); // a failed attempt
-    base.sd.settle();
+    bool wasConfirmed(uint32_t gen) const {
+        for (uint32_t c : confirmed)
+            if (c == gen) return true;
+        return false;
+    }
+    // The latest copy and the other kept one are intact saved states.
+    bool keptIntact(World &w) const {
+        return verifiedCopyIs(w, "alpha", gens[3], w.latest["alpha"]) &&
+               w.sd.files.count(genFile("alpha", gens[2], ".bin")) == 1 &&
+               w.sd.files.count(genFile("alpha", gens[2], ".json")) == 1;
+    }
+    // A retry offers only what the owner confirmed before and finishes the clean prune's job.
+    bool retryFinishes(World &w, std::string &why) const {
+        std::vector<PrunePlan> plans;
+        size_t removed = 0;
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Status s = pruneApp(e, "alpha", 2, removed, &plans);
+        if (s != Status::Ok) return why = std::string("retry: ") + statusText(s), false;
+        for (const PrunePlan &p : plans)
+            for (const PruneItem &i : p.items)
+                if (!wasConfirmed(i.gen)) return why = "the retry offers a copy never confirmed", false;
+        if (w.sd.files != done) return why = "the retry left the card unlike a clean prune", false;
+        return true;
+    }
+};
+
+// Every single cut during prune: the latest copy and every kept one survive, and a retry offers
+// only what was confirmed and finishes the job.
+static void test_every_cut_during_prune_keeps_the_latest_copy() {
+    PruneScenario sc;
     long cuts = 0;
     for (long j = 0;; ++j) {
-        World w = base;
+        World w = sc.base;
         size_t removed = 0;
         bool cut = cutDuring(j, [&] {
             Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
             e.load();
-            e.prune("alpha", 2, removed);
+            pruneApp(e, "alpha", 2, removed);
         });
         w.reboot(j % 2);
-        CHECK(verifiedCopyIs(w, "alpha", gens[3], w.latest["alpha"]));
-        CHECK(w.sd.files.count(genFile("alpha", gens[2], ".bin")) == 1);
+        CHECK(sc.keptIntact(w));
         if (!cut) break;
         ++cuts;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
-        e.load();
-        CHECK(e.prune("alpha", 2, removed) == Status::Ok);
-        CHECK(
-            !w.sd.files.count(genFile("alpha", gens[0], ".json")) &&
-            !w.sd.files.count(genFile("alpha", gens[3] + 9, ".bin"))
-        );
+        std::string why;
+        if (!sc.retryFinishes(w, why)) {
+            CHECK(!"prune did not finish after a cut");
+            std::fprintf(stderr, "    j=%ld: %s\n", j, why.c_str());
+        }
     }
     std::printf("    %ld cuts during prune\n", cuts);
     CHECK(cuts > 0);
+}
+
+// Every removal of a confirmed prune, refused by the card or reported done while the file stays:
+// the prune stops there and says so; every copy reported removed is gone, every other one is on
+// the card as reported (still a saved state, or its file left without a sidecar); the kept
+// copies are intact; a retry offers only what was confirmed and finishes the job.
+static void test_every_failed_removal_during_prune_is_reported_and_retried() {
+    PruneScenario sc;
+    long schedules[2] = {0, 0};
+    for (int stale = 0; stale < 2; ++stale) {
+        for (size_t k = 0; k < sc.removes; ++k) {
+            World w = sc.base;
+            size_t n = 0;
+            auto kth = [&n, k](const std::string &) { return n++ == k; };
+            if (stale) w.sd.staleRemove = kth;
+            else w.sd.failRemove = kth;
+            std::vector<PrunePlan> plans;
+            size_t removed = 0;
+            Status s;
+            {
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                e.load();
+                s = pruneApp(e, "alpha", 2, removed, &plans);
+            }
+            w.sd.failRemove = nullptr;
+            w.sd.staleRemove = nullptr;
+            ++schedules[stale];
+            std::string why;
+            bool ok = s == Status::PruneIncomplete && plans.size() == 1 && sc.keptIntact(w);
+            size_t stops = 0;
+            for (const PrunePlan &p : plans)
+                for (const PruneItem &i : p.items) {
+                    const bool side = w.sd.files.count(genFile("alpha", i.gen, ".json")) == 1;
+                    const bool copy = w.sd.files.count(genFile("alpha", i.gen, ".bin")) == 1;
+                    Library lib(w.sd, w.hasher);
+                    Generation g;
+                    const bool saved = lib.verifyGeneration("alpha", i.gen, w.layout.data, g) == Status::Ok &&
+                                       g.sha == i.sha;
+                    switch (i.result) {
+                        case PruneResult::Removed: ok = ok && !side && !copy && stops == 0; break;
+                        case PruneResult::Failed:
+                            ok = ok && (i.unfinished ? copy && !side : saved);
+                            ++stops;
+                            break;
+                        case PruneResult::FileLeft:
+                            ok = ok && !i.unfinished && !side && copy;
+                            ++stops;
+                            break;
+                        case PruneResult::NotTried:
+                            ok = ok && stops == 1 && (i.unfinished ? copy && !side : saved);
+                            break;
+                        case PruneResult::Changed: ok = false; break;
+                    }
+                }
+            ok = ok && stops == 1;
+            if (!ok) why = std::string("reported: ") + statusText(s);
+            if (ok) ok = sc.retryFinishes(w, why);
+            if (!ok) {
+                CHECK(!"a failed removal was misreported or not retried");
+                std::fprintf(stderr, "    stale=%d k=%zu: %s\n", stale, k, why.c_str());
+            }
+        }
+    }
+    std::printf(
+        "    %ld refused and %ld stale removals during prune (of %zu removes)\n",
+        schedules[0],
+        schedules[1],
+        sc.removes
+    );
+    CHECK(schedules[0] > 0 && schedules[1] > 0);
 }
 
 #define LC_FAULT_TESTS                                                                                       \
@@ -495,4 +608,5 @@ static void test_every_cut_during_prune_keeps_the_latest_copy() {
         T(test_torn_bits_at_every_single_cut_keep_data), T(test_seeded_multi_cut_runs_keep_data_and_finish), \
         T(test_every_cut_during_abort_keeps_data_and_finishes),                                              \
         T(test_every_cut_during_recover_lands_on_the_owners_choice),                                         \
-        T(test_every_cut_during_prune_keeps_the_latest_copy),
+        T(test_every_cut_during_prune_keeps_the_latest_copy),                                                \
+        T(test_every_failed_removal_during_prune_is_reported_and_retried),

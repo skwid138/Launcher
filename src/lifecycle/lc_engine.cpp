@@ -809,9 +809,9 @@ Status Engine::recover(Choice choice, uint32_t gen) {
     return advance();
 }
 
-Status Engine::prune(const char *app, size_t keep, size_t &removed) {
-    removed = 0;
-    if (keep == 0) return Status::BadRequest;
+Status Engine::planPrune(const char *app, size_t keep, PrunePlan &plan) {
+    plan.items.clear();
+    if (keep == 0 || !plan.app.set(app)) return Status::BadRequest;
     Status s = ready();
     if (s != Status::Ok) return s;
     if (rec_.pending()) return Status::OpPending;
@@ -831,14 +831,79 @@ Status Engine::prune(const char *app, size_t keep, size_t &removed) {
             ++kept;
             continue;
         }
-        if (!lib_.removeGeneration(app, gens[i])) return Status::CaptureFailed;
-        ++removed;
+        plan.items.insert(plan.items.begin(), PruneItem{g.gen, g.size, g.sha, false, PruneResult::NotTried});
     }
     // Files of failed attempts (a copy whose sidecar was never written) are never generations.
-    size_t orphans = 0;
-    if (!lib_.removeOrphans(app, orphans)) return Status::CaptureFailed;
-    removed += orphans;
+    std::vector<uint32_t> loose;
+    if (!lib_.unfinishedCopies(app, loose)) return sd_.present() ? Status::CaptureFailed : Status::NoSd;
+    for (uint32_t n : loose) {
+        uint32_t size = 0;
+        if (!lib_.copySize(app, n, size)) continue; // unreadable: left alone, never offered blind
+        plan.items.push_back(PruneItem{n, size, Digest{}, true, PruneResult::NotTried});
+    }
     return Status::Ok;
+}
+
+// Removes one confirmed item if it is still what the owner was shown. The card's state after the
+// attempt decides the result, not remove()'s return: a card that reports success but keeps the
+// file is never counted as removed.
+PruneResult Engine::removeItem(const char *app, const PruneItem &item) {
+    const GenRef *mark = latestOf(app);
+    if (mark && mark->gen == item.gen) return PruneResult::Changed;
+    char side[kPathMax], copy[kPathMax];
+    Library::genPath(side, app, item.gen, ".json");
+    Library::genPath(copy, app, item.gen, ".bin");
+    if (!sd_.exists(side) && !sd_.exists(copy)) // already gone (or the card is)
+        return sd_.present() ? PruneResult::Removed : PruneResult::NotTried;
+    if (item.unfinished) {
+        if (sd_.exists(side)) return PruneResult::Changed;
+    } else {
+        Generation g;
+        Status s = lib_.readSidecar(app, item.gen, layout_.data, g);
+        if (s == Status::NoSd) return PruneResult::NotTried;
+        if (s != Status::Ok || g.sha != item.sha) return PruneResult::Changed;
+    }
+    lib_.removeGeneration(app, item.gen);
+    if (!sd_.present()) return PruneResult::Failed; // unknown: never claimed removed
+    if (sd_.exists(side)) return PruneResult::Failed;
+    if (sd_.exists(copy)) return item.unfinished ? PruneResult::Failed : PruneResult::FileLeft;
+    return PruneResult::Removed;
+}
+
+Status Engine::prune(
+    const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
+) {
+    plans.clear();
+    if (!ask) return Status::BadRequest;
+    for (const AppId &app : apps) {
+        PrunePlan p;
+        Status s = planPrune(app.s, keep, p);
+        if (s == Status::NoGeneration) continue; // nothing saved for this app
+        if (s != Status::Ok) return s;
+        if (!p.items.empty()) plans.push_back(p);
+    }
+    if (plans.empty()) return Status::Ok;
+    if (!ask(plans, ctx)) return Status::Declined;
+    // The answer came from the owner, not this engine: check again before removing anything.
+    Status s = ready();
+    if (s != Status::Ok) return s;
+    if (rec_.pending()) return Status::OpPending;
+    bool stopped = false, incomplete = false;
+    for (PrunePlan &p : plans) {
+        for (PruneItem &item : p.items) {
+            if (stopped || !sd_.present()) {
+                incomplete = stopped = true;
+                continue; // stays NotTried
+            }
+            item.result = removeItem(p.app.s, item);
+            if (item.result == PruneResult::Removed) continue;
+            incomplete = true;
+            // A failing card stops here; a copy that changed is only left alone.
+            if (item.result != PruneResult::Changed) stopped = true;
+        }
+    }
+    if (!sd_.present()) return Status::NoSd;
+    return incomplete ? Status::PruneIncomplete : Status::Ok;
 }
 
 bool Engine::launchAllowed() {
@@ -882,6 +947,8 @@ const char *statusText(Status s) {
         case Status::OutgoingPackageUnavailable: return "Outgoing package missing";
         case Status::PrepareFailed: return "Launcher state update failed";
         case Status::NoProgress: return "Stopped: no progress";
+        case Status::Declined: return "Nothing removed";
+        case Status::PruneIncomplete: return "Some copies remain";
     }
     return "?";
 }

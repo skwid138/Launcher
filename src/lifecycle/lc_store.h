@@ -66,12 +66,16 @@ public:
     // A generation verifies when its sidecar parses, names `app`, the data slot's shape and a
     // known format, and its file has the sidecar's size and SHA-256 (read in full).
     Status verifyGeneration(const char *app, uint32_t gen, const Region &data, Generation &out);
+    // The sidecar's checks alone (its copy file is not read).
+    Status readSidecar(const char *app, uint32_t gen, const Region &data, Generation &out);
     // Every generation number with a sidecar file, ascending (not verified).
     bool listGenerations(const char *app, std::vector<uint32_t> &out);
     // The highest number among `app`'s files (copies and sidecars, verified or not); 0 if none.
     bool highestNumber(const char *app, uint32_t &top);
-    // Removes copies without a sidecar (failed attempts: never generations); `removed` counts them.
-    bool removeOrphans(const char *app, size_t &removed);
+    // Numbers of copies without a sidecar (failed attempts: never generations), ascending.
+    bool unfinishedCopies(const char *app, std::vector<uint32_t> &out);
+    // The size of copy `gen`'s file, by reading it in full.
+    bool copySize(const char *app, uint32_t gen, uint32_t &size);
     // Streams generation `gen`'s file to `sink` (no checks).
     Status readGeneration(const char *app, uint32_t gen, ByteSink &sink, uint32_t &size);
 

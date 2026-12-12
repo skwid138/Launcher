@@ -51,5 +51,82 @@ std::vector<PendingAction> pendingActions(const Record &r, bool cardPresent) {
     return out;
 }
 
+void sizeText(uint64_t bytes, char *out, size_t cap) {
+    if (bytes < 1024) {
+        std::snprintf(out, cap, "%lu B", (unsigned long)bytes);
+    } else if (bytes < 1024 * 1024) {
+        std::snprintf(out, cap, "%lu KB", (unsigned long)((bytes + 1023) / 1024));
+    } else {
+        const uint64_t tenths = (bytes * 10 + 1024 * 1024 - 1) / (1024 * 1024);
+        std::snprintf(out, cap, "%lu.%lu MB", (unsigned long)(tenths / 10), (unsigned long)(tenths % 10));
+    }
+}
+
+namespace {
+PruneLine line(const char *app, const PruneItem &item, const char *note) {
+    char size[16];
+    sizeText(item.size, size, sizeof size);
+    PruneLine l;
+    std::snprintf(
+        l.label,
+        sizeof l.label,
+        "%s %08lx %s%s%s",
+        app,
+        (unsigned long)item.gen,
+        item.unfinished ? "unfinished " : "",
+        size,
+        note
+    );
+    return l;
+}
+} // namespace
+
+std::vector<PruneLine> pruneConfirmLines(const std::vector<PrunePlan> &plans) {
+    std::vector<PruneLine> out(2);
+    size_t n = 0;
+    uint64_t total = 0;
+    for (const PrunePlan &p : plans)
+        for (const PruneItem &item : p.items) {
+            out.push_back(line(p.app.s, item, ""));
+            ++n;
+            total += item.size;
+        }
+    char size[16];
+    sizeText(total, size, sizeof size);
+    std::snprintf(out[0].label, sizeof out[0].label, "Cancel");
+    std::snprintf(
+        out[kPruneRemoveLine].label,
+        sizeof out[kPruneRemoveLine].label,
+        "Remove %lu %s, %s",
+        (unsigned long)n,
+        n == 1 ? "copy" : "copies",
+        size
+    );
+    return out;
+}
+
+std::vector<PruneLine>
+pruneOutcomeLines(const std::vector<PrunePlan> &plans, size_t &removed, uint64_t &freed) {
+    std::vector<PruneLine> out;
+    removed = 0;
+    freed = 0;
+    for (const PrunePlan &p : plans)
+        for (const PruneItem &item : p.items) {
+            const char *note = nullptr;
+            switch (item.result) {
+                case PruneResult::Removed:
+                    ++removed;
+                    freed += item.size;
+                    break;
+                case PruneResult::NotTried: note = ": not tried, kept"; break;
+                case PruneResult::Failed: note = ": remove failed, kept"; break;
+                case PruneResult::FileLeft: note = ": file left, retry"; break;
+                case PruneResult::Changed: note = ": changed, kept"; break;
+            }
+            if (note) out.push_back(line(p.app.s, item, note));
+        }
+    return out;
+}
+
 } // namespace lc
 #endif

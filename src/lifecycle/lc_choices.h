@@ -3,6 +3,7 @@
 #ifndef LAUNCHER_LC_CHOICES_H
 #define LAUNCHER_LC_CHOICES_H
 
+#include "lc_engine.h"
 #include "lc_record.h"
 #include <vector>
 
@@ -28,6 +29,26 @@ enum class PendingAction : uint8_t { Resume, Abort, OtherCopy, Fresh, Discard, L
 // and the card is present: a pulled card is not a lost copy. Discard (the slot becomes free; the
 // outgoing data is already saved) for a target that can't be finished.
 std::vector<PendingAction> pendingActions(const Record &r, bool cardPresent);
+
+// One line of the prune screens: "<app> <8 hex> <size>" plus what happened to it.
+struct PruneLine {
+    char label[80];
+};
+
+// The prune confirmation: "Cancel" first (selected by default), then "Remove N copies, <size>",
+// then one line per item. Only the "Remove" line confirms: Cancel, Esc (-1), a line of the list
+// or anything else removes nothing.
+constexpr int kPruneRemoveLine = 1;
+std::vector<PruneLine> pruneConfirmLines(const std::vector<PrunePlan> &plans);
+inline bool pruneConfirmed(int picked) { return picked == kPruneRemoveLine; }
+
+// After a prune: one line per confirmed item still on the card (or not known to be gone), saying
+// why; `removed` and `freed` count the items that went.
+std::vector<PruneLine>
+pruneOutcomeLines(const std::vector<PrunePlan> &plans, size_t &removed, uint64_t &freed);
+
+// "512 B", "12 KB", "1.5 MB" (1024-based, rounded up to the unit shown).
+void sizeText(uint64_t bytes, char *out, size_t cap);
 
 } // namespace lc
 

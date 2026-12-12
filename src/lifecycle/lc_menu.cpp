@@ -117,6 +117,43 @@ void chooseAndSwitch(Engine &e) {
     report(e.beginSwitch({app.c_str(), opts[i].choice, opts[i].gen}));
 }
 
+// The prune confirmation: the whole list with sizes, "Cancel" first and selected; only the
+// "Remove" line confirms (lc_choices).
+bool askPrune(const std::vector<PrunePlan> &plans, void *) {
+    std::vector<String> labels;
+    for (const PruneLine &l : pruneConfirmLines(plans)) labels.push_back(l.label);
+    displayRedStripe("Remove these old copies?");
+    return pruneConfirmed(pick(labels));
+}
+
+// Keeps each package's newest two verified copies and its latest one. Afterwards every confirmed
+// copy still on the card is listed with the reason, so a partial failure is never silent.
+void pruneOldCopies(Engine &e) {
+    std::vector<AppId> apps;
+    for (const String &p : packages()) {
+        AppId a;
+        if (a.set(p.c_str())) apps.push_back(a);
+    }
+    displayRedStripe("Checking saved copies...");
+    std::vector<PrunePlan> plans;
+    const Status s = e.prune(apps, 2, askPrune, nullptr, plans);
+    if (s == Status::Declined) return displayMsg(statusText(s), true);
+    if (s == Status::Ok && plans.empty()) return displayMsg("Nothing to remove", true);
+    size_t removed = 0;
+    uint64_t freed = 0;
+    std::vector<PruneLine> left = pruneOutcomeLines(plans, removed, freed);
+    char size[16];
+    sizeText(freed, size, sizeof size);
+    String head = "Removed " + String(int(removed)) + " (" + size + ")";
+    if (s == Status::Ok) return displayMsg(head, true);
+    if (left.empty()) return displayError(statusText(s), true);
+    head += ", " + String(int(left.size())) + " left: " + statusText(s);
+    std::vector<String> labels;
+    for (const PruneLine &l : left) labels.push_back(l.label);
+    displayRedStripe(head);
+    pick(labels);
+}
+
 void pendingMenu(Engine &e) {
     const Record &r = e.record();
     const String target = r.op.target.s;
@@ -249,15 +286,7 @@ void lcShowMenu() {
             break;
         }
         case Switch: chooseAndSwitch(*e); break;
-        case Prune: {
-            size_t total = 0;
-            for (const String &p : packages()) {
-                size_t n = 0;
-                if (e->prune(p.c_str(), 2, n) == Status::Ok) total += n;
-            }
-            displayMsg("Removed " + String(int(total)), true);
-            break;
-        }
+        case Prune: pruneOldCopies(*e); break;
         case Discard:
             if (confirm("Unsaved data will be lost")) report(e->discard());
             break;
