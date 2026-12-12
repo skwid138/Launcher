@@ -37,6 +37,31 @@ pruneApp(Engine &e, const char *app, size_t keep, size_t &removed, std::vector<P
     return s;
 }
 
+// What the confirmation screen was handed, and the owner's answer.
+struct Asked {
+    int calls = 0;
+    bool answer = false;
+    std::vector<PrunePlan> shown;
+    std::function<void()> meanwhile; // runs while the list is on screen
+};
+static bool ask(const std::vector<PrunePlan> &plans, void *ctx) {
+    Asked *a = static_cast<Asked *>(ctx);
+    ++a->calls;
+    a->shown = plans;
+    if (a->meanwhile) a->meanwhile();
+    return a->answer;
+}
+
+static std::vector<AppId> appIds(std::initializer_list<const char *> names) {
+    std::vector<AppId> out;
+    for (const char *n : names) {
+        AppId a;
+        a.set(n);
+        out.push_back(a);
+    }
+    return out;
+}
+
 static void test_blank_record_refuses_everything_but_setup() {
     World w;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);

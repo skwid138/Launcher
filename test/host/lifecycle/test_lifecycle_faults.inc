@@ -490,6 +490,17 @@ struct PruneScenario {
                w.sd.files.count(genFile("alpha", gens[2], ".bin")) == 1 &&
                w.sd.files.count(genFile("alpha", gens[2], ".json")) == 1;
     }
+    // No sidecar on the card names a copy that is gone (it could never be restored or pruned).
+    bool noStrandedSidecar(World &w) const {
+        for (const auto &kv : w.sd.files) {
+            const std::string &p = kv.first;
+            if (p.compare(0, 10, "/lc/state/") == 0 && p.size() > 5 &&
+                p.compare(p.size() - 5, 5, ".json") == 0 &&
+                !w.sd.files.count(p.substr(0, p.size() - 5) + ".bin"))
+                return false;
+        }
+        return true;
+    }
     // A retry offers only what the owner confirmed before and finishes the clean prune's job.
     bool retryFinishes(World &w, std::string &why) const {
         std::vector<PrunePlan> plans;
@@ -506,8 +517,8 @@ struct PruneScenario {
     }
 };
 
-// Every single cut during prune: the latest copy and every kept one survive, and a retry offers
-// only what was confirmed and finishes the job.
+// Every single cut during prune: the latest copy and every kept one survive, no sidecar is left
+// without its copy, and a retry offers only what was confirmed and finishes the job.
 static void test_every_cut_during_prune_keeps_the_latest_copy() {
     PruneScenario sc;
     long cuts = 0;
@@ -520,7 +531,7 @@ static void test_every_cut_during_prune_keeps_the_latest_copy() {
             pruneApp(e, "alpha", 2, removed);
         });
         w.reboot(j % 2);
-        CHECK(sc.keptIntact(w));
+        CHECK(sc.keptIntact(w) && sc.noStrandedSidecar(w));
         if (!cut) break;
         ++cuts;
         std::string why;
@@ -533,34 +544,71 @@ static void test_every_cut_during_prune_keeps_the_latest_copy() {
     CHECK(cuts > 0);
 }
 
-// Every removal of a confirmed prune, refused by the card or reported done while the file stays:
-// the prune stops there and says so; every copy reported removed is gone, every other one is on
-// the card as reported (still a saved state, or its file left without a sidecar); the kept
-// copies are intact; a retry offers only what was confirmed and finishes the job.
+// Every SD fault at each point of a confirmed prune, then a retry:
+//   refused     the k-th remove fails
+//   stale       the k-th remove is reported done but the file stays
+//   unlisted    the k-th directory listing after the answer fails (an I/O error; the card stays)
+//   pulled      the card is pulled just before the k-th listing after the answer, and the device
+//               still reports it present (no card detect), so every later access fails
+// The prune stops at the first copy it can't finish and says so: every copy before it is removed
+// and gone, every copy after it is untouched and not tried; a copy reported failed or not tried
+// is on the card as shown, one reported "file left" has lost only its sidecar, and none is
+// reported removed while a file of it remains. The kept copies are intact, no sidecar is left
+// without its copy, and a retry offers only what was confirmed and finishes the job.
 static void test_every_failed_removal_during_prune_is_reported_and_retried() {
     PruneScenario sc;
-    long schedules[2] = {0, 0};
-    for (int stale = 0; stale < 2; ++stale) {
-        for (size_t k = 0; k < sc.removes; ++k) {
+    const char *modes[] = {"refused", "stale", "unlisted", "pulled"};
+    long schedules[4] = {0, 0, 0, 0};
+    long listings = 0; // listings after the answer in a clean prune
+    {
+        World w = sc.base;
+        bool armed = false;
+        w.sd.failList = [&](const std::string &) { return listings += armed, false; };
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        Asked a;
+        a.answer = true;
+        a.meanwhile = [&] { armed = true; };
+        std::vector<PrunePlan> plans;
+        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        const long limit = mode < 2 ? long(sc.removes) : listings;
+        for (long k = 0; k < limit; ++k) {
             World w = sc.base;
-            size_t n = 0;
+            long n = 0;
+            bool armed = false;
             auto kth = [&n, k](const std::string &) { return n++ == k; };
-            if (stale) w.sd.staleRemove = kth;
-            else w.sd.failRemove = kth;
-            std::vector<PrunePlan> plans;
-            size_t removed = 0;
+            if (mode == 0) w.sd.failRemove = kth;
+            if (mode == 1) w.sd.staleRemove = kth;
+            if (mode == 2) w.sd.failList = [&](const std::string &) { return armed && n++ == k; };
+            if (mode == 3) {
+                w.sd.stickyMount = true;
+                w.sd.failList = [&](const std::string &) {
+                    if (!armed || n++ != k) return false;
+                    w.sd.inserted = false; // this listing is the first access to fail
+                    return true;
+                };
+            }
             Status s;
+            std::vector<PrunePlan> plans;
             {
                 Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
                 e.load();
-                s = pruneApp(e, "alpha", 2, removed, &plans);
+                Asked a;
+                a.answer = true;
+                a.meanwhile = [&] { armed = true; };
+                s = e.prune(appIds({"alpha"}), 2, ask, &a, plans);
             }
-            w.sd.failRemove = nullptr;
-            w.sd.staleRemove = nullptr;
-            ++schedules[stale];
+            w.sd.failRemove = w.sd.staleRemove = w.sd.failList = nullptr;
+            w.sd.inserted = true;
+            w.sd.stickyMount = false;
+            ++schedules[mode];
             std::string why;
-            bool ok = s == Status::PruneIncomplete && plans.size() == 1 && sc.keptIntact(w);
-            size_t stops = 0;
+            bool ok = s == Status::PruneIncomplete && plans.size() == 1 && sc.keptIntact(w) &&
+                      sc.noStrandedSidecar(w);
+            if (!ok) why = std::string("reported ") + statusText(s) + " or kept copies damaged";
+            bool stopped = false;
             for (const PrunePlan &p : plans)
                 for (const PruneItem &i : p.items) {
                     const bool side = w.sd.files.count(genFile("alpha", i.gen, ".json")) == 1;
@@ -569,38 +617,47 @@ static void test_every_failed_removal_during_prune_is_reported_and_retried() {
                     Generation g;
                     const bool saved = lib.verifyGeneration("alpha", i.gen, w.layout.data, g) == Status::Ok &&
                                        g.sha == i.sha;
+                    const bool asShown = i.unfinished ? copy && !side : saved;
+                    bool fine = false;
                     switch (i.result) {
-                        case PruneResult::Removed: ok = ok && !side && !copy && stops == 0; break;
-                        case PruneResult::Failed:
-                            ok = ok && (i.unfinished ? copy && !side : saved);
-                            ++stops;
-                            break;
-                        case PruneResult::FileLeft:
-                            ok = ok && !i.unfinished && !side && copy;
-                            ++stops;
-                            break;
-                        case PruneResult::NotTried:
-                            ok = ok && stops == 1 && (i.unfinished ? copy && !side : saved);
-                            break;
-                        case PruneResult::Changed: ok = false; break;
+                        case PruneResult::Removed: fine = !stopped && !side && !copy; break;
+                        case PruneResult::Failed: fine = !stopped && asShown; break;
+                        case PruneResult::FileLeft: fine = !stopped && !i.unfinished && !side && copy; break;
+                        case PruneResult::Unknown: fine = !stopped; break; // stranded sidecars checked above
+                        case PruneResult::NotTried: fine = asShown; break;
+                        case PruneResult::Changed: fine = false; break;
+                    }
+                    if (i.result != PruneResult::Removed) {
+                        if (stopped && i.result != PruneResult::NotTried) fine = false;
+                        stopped = true;
+                    }
+                    if (!fine && ok) {
+                        ok = false;
+                        char b[64];
+                        std::snprintf(b, sizeof b, "copy %08lx misreported", (unsigned long)i.gen);
+                        why = b;
                     }
                 }
-            ok = ok && stops == 1;
-            if (!ok) why = std::string("reported: ") + statusText(s);
+            if (ok && !stopped) ok = false, why = "nothing reported as left";
             if (ok) ok = sc.retryFinishes(w, why);
             if (!ok) {
                 CHECK(!"a failed removal was misreported or not retried");
-                std::fprintf(stderr, "    stale=%d k=%zu: %s\n", stale, k, why.c_str());
+                std::fprintf(stderr, "    %s k=%ld: %s\n", modes[mode], k, why.c_str());
             }
         }
     }
     std::printf(
-        "    %ld refused and %ld stale removals during prune (of %zu removes)\n",
+        "    %ld refused and %ld stale removals (of %zu removes), %ld failed listings and %ld pulled cards "
+        "(of %ld "
+        "listings) during prune\n",
         schedules[0],
         schedules[1],
-        sc.removes
+        sc.removes,
+        schedules[2],
+        schedules[3],
+        listings
     );
-    CHECK(schedules[0] > 0 && schedules[1] > 0);
+    CHECK(schedules[0] > 0 && schedules[1] > 0 && schedules[2] > 0 && schedules[3] > 0);
 }
 
 #define LC_FAULT_TESTS                                                                                       \

@@ -122,6 +122,7 @@ pruneOutcomeLines(const std::vector<PrunePlan> &plans, size_t &removed, uint64_t
                 case PruneResult::Failed: note = ": remove failed, kept"; break;
                 case PruneResult::FileLeft: note = ": file left, retry"; break;
                 case PruneResult::Changed: note = ": changed, kept"; break;
+                case PruneResult::Unknown: note = ": state unknown, retry"; break;
             }
             if (note) out.push_back(line(p.app.s, item, note));
         }

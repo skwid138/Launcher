@@ -87,7 +87,12 @@ public:
         const char *app, uint32_t gen, const Format &format, const Region &data, ByteSource &src,
         const Digest &sha, uint32_t session
     );
+    // Removes the sidecar, then the copy, each only once a complete listing shows the step before
+    // it done. True only when a listing afterwards shows neither file.
     bool removeGeneration(const char *app, uint32_t gen);
+    // Which of `gen`'s two files a complete listing of the app's directory shows (names compared
+    // ignoring case, as FAT does). False when the listing fails: nothing is known then.
+    bool filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &copy);
 
     static void genPath(char *out, const char *app, uint32_t gen, const char *ext);
 
