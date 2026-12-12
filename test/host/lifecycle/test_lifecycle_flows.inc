@@ -625,6 +625,33 @@ static void test_a_copy_is_removed_only_once_its_sidecar_is_gone() {
     CHECK(lib.removeGeneration("alpha", g) && !w.sd.files.count(genFile("alpha", g, ".bin")));
 }
 
+// removeGeneration reports success only from a complete listing: a listing that fails before it
+// starts, or after the sidecar went, stops it with the copy untouched; and names are matched as
+// FAT does, ignoring case, so a sidecar listed in another case still counts as there.
+static void test_removing_a_copy_needs_a_complete_listing() {
+    for (int fail = 1; fail <= 2; ++fail) {
+        World w;
+        adopt(w, "alpha");
+        const uint32_t g = saveNow(w);
+        Library lib(w.sd, w.hasher);
+        int n = 0;
+        w.sd.failList = [&](const std::string &) { return ++n == fail; };
+        CHECK(!lib.removeGeneration("alpha", g));
+        CHECK(w.sd.files.count(genFile("alpha", g, ".bin")) == 1);
+        CHECK(w.sd.files.count(genFile("alpha", g, ".json")) == (fail == 1 ? 1u : 0u));
+    }
+    World w;
+    adopt(w, "alpha");
+    const uint32_t g = saveNow(w);
+    std::string upper = genFile("alpha", g, ".json");
+    for (size_t i = upper.rfind('/') + 1; i < upper.size(); ++i) upper[i] = char(std::toupper(upper[i]));
+    w.sd.files[upper] = w.sd.files[genFile("alpha", g, ".json")]; // the card lists it in upper case
+    w.sd.files.erase(genFile("alpha", g, ".json"));
+    Library lib(w.sd, w.hasher);
+    CHECK(!lib.removeGeneration("alpha", g));
+    CHECK(w.sd.files.count(genFile("alpha", g, ".bin")) == 1 && w.sd.files.count(upper) == 1);
+}
+
 static void test_discard_is_explicit_and_spares_no_data() {
     World w;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
@@ -989,7 +1016,7 @@ static void test_a_copy_of_another_partition_shape_is_refused() {
         T(test_an_nvs_wipe_leaves_ownership_and_pending_operations_intact),                                  \
         T(test_prune_keeps_the_newest_and_never_runs_while_pending),                                         \
         T(test_a_copy_is_removed_only_once_its_sidecar_is_gone),                                             \
-        T(test_discard_is_explicit_and_spares_no_data),                                                      \
+        T(test_removing_a_copy_needs_a_complete_listing), T(test_discard_is_explicit_and_spares_no_data),    \
         T(test_a_damaged_image_found_at_enabling_is_rewritten),                                              \
         T(test_the_engine_never_writes_outside_its_slots), T(test_record_wear_per_switch_is_bounded),        \
         T(test_a_hashing_failure_never_verifies_anything),                                                   \
