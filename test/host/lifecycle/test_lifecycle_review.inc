@@ -65,7 +65,7 @@ static void test_save_refuses_a_slot_holding_another_app() {
     w.setData(pattern(777, kDataSize));
     w.initial = w.flash.mem;
     const size_t files = w.sd.files.size();
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     uint32_t gen = 0;
     CHECK(e.save(gen) == Status::OwnerUnknown);
@@ -86,13 +86,13 @@ static void test_an_interrupted_abort_then_a_guest_run_is_captured_again() {
         w.run("alpha", 2);
         w.reboot();
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
         }
         w.reboot();
         if (!cutDuring(k, [&] {
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 e.abort();
             }))
@@ -196,7 +196,7 @@ static void test_a_target_the_bootloader_never_accepts_can_be_discarded() {
     w.check.fail = true;
     CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::VerifyFailed);
     CHECK(resumeNow(w) == Status::VerifyFailed);
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.abort() == Status::NotAllowedInPhase);
     CHECK(e.discard() == Status::Ok);
@@ -215,7 +215,7 @@ static void test_a_cut_in_the_first_record_write_leaves_setup_possible() {
         if (!cutDuring(k, [&] { adopt(w, "alpha"); })) break;
         ++cuts;
         w.reboot();
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         RecordLoad rl = e.load();
         CHECK(rl == RecordLoad::Blank || rl == RecordLoad::Ok);
         if (rl == RecordLoad::Blank) CHECK(e.adopt("alpha") == Status::Ok);
@@ -233,7 +233,7 @@ static void test_a_cut_during_discard_still_lets_the_owner_move_on() {
         saveNow(w);
         w.reboot();
         if (!cutDuring(k, [&] {
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 e.discard();
             }))
@@ -293,7 +293,7 @@ static void test_prune_removes_the_files_of_failed_attempts() {
     uint32_t g = saveNow(w);
     w.sd.files[genFile("alpha", g + 7, ".bin")] = pattern(3, kDataSize); // an attempt with no sidecar
     size_t removed = 0;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(pruneApp(e, "alpha", 1, removed) == Status::Ok && removed == 1);
     CHECK(
@@ -467,12 +467,12 @@ static void test_recover_and_discard_are_refused_before_the_barrier() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
     auto before = w.flash.mem;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.record().op.phase == Phase::Captured);
     CHECK(e.recover(Choice::Fresh, 0) == Status::NotAllowedInPhase);
@@ -493,7 +493,7 @@ static void test_recover_refuses_a_copy_of_another_format() {
     CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
     w.run("alpha", 7);
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         e.beginSwitch({"bravo", Choice::Restore, b2});
     }
@@ -505,7 +505,7 @@ static void test_recover_refuses_a_copy_of_another_format() {
     );
     side.replace(side.find("bravo-lfs-1"), 11, "bravo-lfs-0");
     putSidecar(w, "bravo", b1, side);
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.recover(Choice::Restore, b1) == Status::StateIncompatible);
 }
@@ -528,7 +528,7 @@ static void test_a_capture_swapped_across_the_barrier_is_taken_again() {
     uint32_t older = saveNow(w);
     w.run("alpha", 4);
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
@@ -554,7 +554,7 @@ static void test_prune_counts_only_verified_copies() {
     }
     w.sd.files[genFile("alpha", g[2], ".bin")][5] ^= 1; // g[3] is the latest; g[2] rots
     size_t removed = 0;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok);
     CHECK(w.sd.files.count(genFile("alpha", g[1], ".bin")) == 1);
@@ -744,7 +744,7 @@ static void test_a_card_that_filled_up_stops_the_capture_before_any_write() {
         t.reboot();
         const auto files = t.sd.files;
         t.sd.free = int64_t(kDataSize); // less than a copy and its sidecar need
-        Engine e(t.flash, t.sd, t.hasher, t.check, t.layout, t.session);
+        Engine e(t.flash, t.sd, t.hasher, t.check, t.layout, t.session, t.powerOn);
         e.load();
         CHECK(e.resume() == Status::SdFull);
         CHECK(t.sd.files == files);
@@ -830,7 +830,7 @@ static void test_a_header_with_bits_the_package_lacks_is_not_the_recorded_app() 
     CHECK(i < 16);
     w.flash.mem[kApp + i] = 0xFF;
     w.initial = w.flash.mem;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     uint32_t gen = 0;
     CHECK(e.save(gen) == Status::OwnerUnknown);
@@ -846,13 +846,13 @@ static void test_captured_disables_the_outgoing_image_before_anything_else() {
         w.run("alpha", 2);
         w.reboot();
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
         }
         w.reboot();
         if (!cutDuring(k, [&] {
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 e.abort();
             }))
@@ -862,7 +862,7 @@ static void test_captured_disables_the_outgoing_image_before_anything_else() {
         if (!(r.pending() && r.op.phase == Phase::Captured && gateOf(w, "alpha") == Engine::Gate::Enabled))
             continue;
         reached = true;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         w.hasher.failAfter = 0; // the first hash after loading fails
         CHECK(e.resume() == Status::FlashError);
@@ -880,7 +880,7 @@ static void test_data_changed_before_enabling_is_written_again() {
     saveNow(w);
     w.reboot();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         e.onEnable([](const char *, void *) { return false; }, nullptr);
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::PrepareFailed);
@@ -908,13 +908,13 @@ static void test_a_full_mark_table_keeps_the_targets_mark_through_an_abort() {
     }
     w.reboot();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"app8", Choice::Restore, 0}) == Status::NeedsReboot);
     }
     w.reboot();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.abort() == Status::Ok);
     }

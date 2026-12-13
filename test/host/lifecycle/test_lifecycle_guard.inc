@@ -1,7 +1,7 @@
 // Fence decisions for legacy Launcher paths (included by test_lifecycle.cpp).
 
 static FenceState fenceFor(World &w, LayoutState state = LayoutState::Managed) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     RecordLoad rl = e.load();
     FenceState f;
     buildFence(f, state, w.layout, kPolicy, rl, e.record().pending(), e.launchAllowed());
@@ -50,7 +50,7 @@ static void test_a_pending_operation_stops_every_launch_of_the_managed_slot() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }

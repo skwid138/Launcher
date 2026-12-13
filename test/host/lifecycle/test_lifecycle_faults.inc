@@ -79,7 +79,7 @@ static std::vector<Step> scenario() {
     s.push_back(
         {"save bravo",
          [](World &w) {
-             Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+             Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
              e.load();
              uint32_t gen = 0;
              return e.save(gen);
@@ -182,7 +182,7 @@ static bool recoverAndFinish(
     if (r.pending()) {
         bool canAbort = r.op.phase == Phase::Leaving || r.op.phase == Phase::Captured;
         if (tryAbort && canAbort) {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             std::string outgoing = e.record().op.outgoing.s;
             if (e.abort() != Status::Ok) return why = "abort refused", false;
@@ -377,7 +377,7 @@ static void test_every_cut_during_abort_keeps_data_and_finishes() {
                 const long j = k2 / 2; // each cut with and without SD revert
                 World w = w0;
                 bool cut = cutDuring(j, [&] {
-                    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                     e.load();
                     e.abort();
                 });
@@ -390,7 +390,7 @@ static void test_every_cut_during_abort_keeps_data_and_finishes() {
                     std::fprintf(stderr, "    step '%s' k=%ld j=%ld: %s\n", steps[i].name, k, j, why.c_str());
                     return;
                 }
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 Status s = e.record().pending() ? e.abort() : Status::Ok;
                 bool back = outgoing.empty() || (w.slotApp() == outgoing && w.head() == 0xE9 &&
@@ -426,7 +426,7 @@ static World worldNeedingRecovery(uint32_t &b1, std::vector<uint8_t> &v1) {
     switchTo(w, "alpha", Choice::Restore);
     w.run("alpha", 7);
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         e.beginSwitch({"bravo", Choice::Restore, b2});
     }
@@ -451,7 +451,7 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
             const long j = k / 2; // each cut with and without SD revert
             World w = base;
             bool cut = cutDuring(j, [&] {
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 e.recover(fresh ? Choice::Fresh : Choice::Restore, fresh ? 0 : b1);
             });
@@ -468,7 +468,7 @@ static void test_every_cut_during_recover_lands_on_the_owners_choice() {
             }
             Status s = recordOf(w).pending() ? drive(w, [](Engine &e) { return e.resume(); }) : Status::Ok;
             if (s == Status::GenerationCorrupt) { // the cut came before recover's record write
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 s = e.recover(fresh ? Choice::Fresh : Choice::Restore, fresh ? 0 : b1);
             }
@@ -503,7 +503,7 @@ struct PruneScenario {
         w.sd.failRemove = [this](const std::string &) { return ++removes, false; };
         std::vector<PrunePlan> plans;
         size_t removed = 0;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::Ok && removed == 3);
         for (const PrunePlan &p : plans)
@@ -536,7 +536,7 @@ struct PruneScenario {
     bool retryFinishes(World &w, std::string &why) const {
         std::vector<PrunePlan> plans;
         size_t removed = 0;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Status s = pruneApp(e, "alpha", 2, removed, &plans);
         if (s != Status::Ok) return why = std::string("retry: ") + statusText(s), false;
@@ -560,7 +560,7 @@ static void test_every_cut_during_prune_keeps_the_latest_copy() {
         World w = sc.base;
         size_t removed = 0;
         bool cut = cutDuring(j, [&] {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             pruneApp(e, "alpha", 2, removed);
         });
@@ -598,7 +598,7 @@ static void test_every_failed_removal_during_prune_is_reported_and_retried() {
         World w = sc.base;
         bool armed = false;
         w.sd.failList = [&](const std::string &) { return listings += armed, false; };
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -627,7 +627,7 @@ static void test_every_failed_removal_during_prune_is_reported_and_retried() {
             Status s;
             std::vector<PrunePlan> plans;
             {
-                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
                 e.load();
                 Asked a;
                 a.answer = true;

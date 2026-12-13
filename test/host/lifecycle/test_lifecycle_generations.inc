@@ -111,7 +111,7 @@ static void test_a_failed_listing_never_authorizes_a_new_copy() {
     w.sd.onWrite = [&](const std::string &) { ++writes; };
     w.sd.failList = [](const std::string &d) { return d == "/lc/state/alpha"; };
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         uint32_t gen = 0;
         CHECK(e.save(gen) == Status::CaptureFailed && gen == 0);
@@ -174,7 +174,7 @@ static void test_a_stale_number_with_failing_queries_never_overwrites_a_copy() {
         if (listingFails) w.sd.failList = [&](const std::string &) { return ++listings == 1; };
         uint32_t gen = 0;
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             const Status s = e.save(gen);
             CHECK(s == (listingFails ? Status::CaptureFailed : Status::Ok));
@@ -212,7 +212,7 @@ static void test_an_uncertain_create_leaves_the_name_alone() {
             return true;
         };
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             uint32_t gen = 0;
             CHECK(e.save(gen) == Status::CaptureFailed && gen == 0);
@@ -227,7 +227,7 @@ static void test_an_uncertain_create_leaves_the_name_alone() {
         const uint32_t next = saveNow(w);
         CHECK(next > tried && verifiedCopyIs(w, "alpha", next, w.latest["alpha"]));
         CHECK(w.sd.files.count(stray) == 1 && w.sd.files[stray].empty() && allKept(w, before));
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         std::vector<PrunePlan> plans;
@@ -286,7 +286,7 @@ static void test_every_fault_while_saving_keeps_every_saved_copy() {
         const Files card = stateFiles(w);
         const bool alreadySaved = markOf(w, "alpha").sha == fresh &&
                                   verifiedCopyIs(w, "alpha", markOf(w, "alpha").gen, w.data());
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         uint32_t gen = 0;
         const Status s = e.save(gen);
@@ -301,7 +301,7 @@ static void test_every_fault_while_saving_keeps_every_saved_copy() {
         return true;
     };
     auto runSave = [](World &w) {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         uint32_t gen = 0;
         return e.save(gen);

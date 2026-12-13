@@ -157,6 +157,7 @@ struct World {
     FakeCheck check;
     ManagedLayout layout;
     uint32_t session = 1;
+    bool powerOn = true; // this boot began from power-on (a power cycle passes the barrier)
     std::map<std::string, Package> pkgs;
     std::map<std::string, std::vector<uint8_t>> latest; // ground truth: each app's newest kept data
     std::vector<uint8_t> initial;                       // flash before any lifecycle operation
@@ -164,7 +165,7 @@ struct World {
     // The image check points into this world's flash and packages: rebind it on every copy.
     World(const World &o)
         : flash(o.flash), sd(o.sd), hasher(o.hasher), check(o.check), layout(o.layout), session(o.session),
-          pkgs(o.pkgs), latest(o.latest), initial(o.initial) {
+          powerOn(o.powerOn), pkgs(o.pkgs), latest(o.latest), initial(o.initial) {
         check.flash = &flash;
         check.pkgs = &pkgs;
     }
@@ -175,6 +176,7 @@ struct World {
         check = o.check;
         layout = o.layout;
         session = o.session;
+        powerOn = o.powerOn;
         pkgs = o.pkgs;
         latest = o.latest;
         initial = o.initial;
@@ -230,9 +232,13 @@ struct World {
         return std::vector<uint8_t>(flash.mem.begin() + kData, flash.mem.begin() + kData + kDataSize);
     }
     uint8_t head() const { return flash.mem[kApp]; }
-    void reboot(bool revert = false) {
-        sd.cut(revert);
+    // A power cycle (the owner's barrier: off with USB unplugged, then on), or with `powerCycle`
+    // false a reboot without one (a software reset, a deep-sleep wake, a watchdog), which leaves
+    // the card powered: its writes are no more durable than before, and the barrier stays shut.
+    void reboot(bool revert = false, bool powerCycle = true) {
+        if (powerCycle) sd.cut(revert);
         ++session;
+        powerOn = powerCycle;
     }
     // The app whose package the slot holds (with its first byte read as 0xE9), or "".
     std::string slotApp() const {
@@ -247,7 +253,7 @@ struct World {
     }
     // A guest runs and changes its data (only when Launcher would let it boot).
     void run(const std::string &app, uint32_t version) {
-        Engine e(flash, sd, hasher, check, layout, session);
+        Engine e(flash, sd, hasher, check, layout, session, powerOn);
         e.load();
         if (!e.launchAllowed() || slotApp() != app) throw "run: app not launchable";
         latest[app] = pattern(uint32_t(std::hash<std::string>()(app)) + version, kDataSize);
@@ -297,13 +303,13 @@ template <typename F> static bool cutDuring(long budget, F fn) {
 template <typename F> static Status drive(World &w, F start) {
     Status s;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         s = start(e);
     }
     for (int i = 0; i < 8 && s == Status::NeedsReboot; ++i) {
         w.reboot();
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         s = e.resume();
     }
@@ -311,7 +317,7 @@ template <typename F> static Status drive(World &w, F start) {
 }
 
 static Status adopt(World &w, const char *app) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     return e.adopt(app);
 }
@@ -321,13 +327,13 @@ static Status switchTo(World &w, const char *app, Choice c, uint32_t gen = 0) {
 }
 
 static Record recordOf(World &w) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     return e.record();
 }
 
 static bool launchable(World &w) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     return e.launchAllowed();
 }
@@ -671,7 +677,8 @@ int main() {
         T(test_manifest_parses_and_admits),
         T(test_manifest_refusals),
         T(test_app_ids_follow_the_lab_manifest_rule),
-        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS LC_GENERATION_TESTS
+        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS
+            LC_GENERATION_TESTS
 #undef T
     };
     int failed = 0;

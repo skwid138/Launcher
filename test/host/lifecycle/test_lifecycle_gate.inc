@@ -8,7 +8,7 @@ static bool worldAtEnabling(World &out) {
         adopt(w, "alpha");
         uint32_t gen = 0;
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             e.save(gen);
         }
@@ -25,7 +25,7 @@ static bool worldAtEnabling(World &out) {
 }
 
 static Engine::Gate gateOf(World &w, const char *app) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     return e.classify(sha(w.pkgs[app].image), uint32_t(w.pkgs[app].image.size()));
 }
@@ -112,7 +112,7 @@ static void test_disable_retries_and_stops_if_the_magic_survives() {
     Record r = recordOf(w);
     CHECK(r.pending() && r.op.phase == Phase::Leaving);
     w.flash.ignoreProgram = nullptr;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.abort() == Status::Ok); // still enabled and on its own data: nothing to undo
     CHECK(w.head() == 0xE9 && !e.record().pending());
@@ -154,7 +154,7 @@ static void test_a_record_written_for_another_layout_is_never_adopted() {
         Record a = sampleRecord();
         CHECK(st.store(a));
     }
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     CHECK(e.load() == RecordLoad::Foreign);
     CHECK(e.adopt("alpha") == Status::LayoutMismatch);
     CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::LayoutMismatch);
@@ -247,7 +247,7 @@ static void test_the_enable_hook_runs_before_the_image_is_bootable() {
         return !c->fail;
     };
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.onEnable(hook, &ctx);
         e.load();
         ctx.fail = true;
@@ -255,7 +255,7 @@ static void test_the_enable_hook_runs_before_the_image_is_bootable() {
     }
     w.reboot();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.onEnable(hook, &ctx);
         e.load();
         CHECK(e.resume() == Status::PrepareFailed);
@@ -270,7 +270,7 @@ static void test_the_enable_hook_runs_before_the_image_is_bootable() {
     // Abort re-enables the outgoing app through the same hook.
     ctx.apps.clear();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.onEnable(hook, &ctx);
         e.load();
         CHECK(e.beginSwitch({"alpha", Choice::Restore, 0}) == Status::NeedsReboot);

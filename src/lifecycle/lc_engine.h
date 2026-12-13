@@ -7,7 +7,10 @@
 //             after the capture; then the data slot's owner's live content is copied to a new
 //             generation and verified.
 //   Captured  durability barrier: the copy must be read back and verified again in a LATER boot
-//             session before anything overwrites its source.
+//             that began from power-on (the owner switches the device off with USB unplugged
+//             and on again) before anything overwrites its source. A software reset, a
+//             deep-sleep wake or a watchdog or panic reset doesn't pass it: nothing shows that
+//             those make the card's writes durable.
 //   Writing   the slot and data are recorded in flux for the target; the image is written with
 //             its magic byte held at 0xFF (not bootable) and verified against the manifest's
 //             digest; the data is restored from the pinned generation, erased for an explicit
@@ -30,7 +33,7 @@
 // operation until the owner chooses (recover(), or discard() once the outgoing data is safe).
 // What this does not do: contain a firmware that writes flash outside its own data (admission
 // excludes known ones), capture NVS or volatile state, or prove SD durability beyond "read back
-// intact after a reboot".
+// intact after a power cycle".
 #ifndef LAUNCHER_LC_ENGINE_H
 #define LAUNCHER_LC_ENGINE_H
 
@@ -68,10 +71,12 @@ Digest layoutFingerprint(Hasher &sha, const ManagedLayout &layout, bool &ok);
 
 class Engine {
 public:
-    // `session` identifies this boot; it must differ between boots.
+    // `session` identifies this boot; it must differ between boots. `afterPowerOn`: this boot
+    // began with the board powering up (a power-on reset), so the power went off after every
+    // write of an earlier boot; only such a boot passes the durability barrier.
     Engine(
         Flash &flash, Storage &sd, Hasher &sha, ImageCheck &check, const ManagedLayout &layout,
-        uint32_t session
+        uint32_t session, bool afterPowerOn
     );
     Engine(const Engine &) = delete; // its fenced flash refers back to it
     Engine &operator=(const Engine &) = delete;
@@ -177,6 +182,7 @@ private:
     Status restoreHeader(const AppId &app, const Digest &image, uint32_t size);
     Status checkPackage(const char *app, Manifest &m);
     bool writable(uint32_t addr, uint32_t len) const;
+    bool barrierPassed(uint32_t writtenIn) const;
 
     class Fenced : public Flash {
     public:
@@ -199,6 +205,7 @@ private:
     ImageCheck &check_;
     ManagedLayout layout_;
     uint32_t session_;
+    bool afterPowerOn_;
     RecordStore store_;
     Library lib_;
     Record rec_;
