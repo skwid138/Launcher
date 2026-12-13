@@ -526,6 +526,72 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
     }
 }
 
+// FAT matches names ignoring case, and so does every reading of the card's numbers: a file a PC
+// renamed to upper case still holds its number (the next one goes above it), and a sidecar in
+// upper case next to its copy is a pair, never offered as an unfinished copy that removal then
+// finds "changed" on every prune.
+static void test_numbers_on_the_card_are_read_ignoring_case() {
+    {
+        World w;
+        adopt(w, "alpha");
+        saveNow(w);
+        w.sd.files["/lc/state/alpha/0000002A.BIN"] = pattern(5, 100);
+        Library lib(w.sd, w.hasher);
+        uint32_t top = 0;
+        CHECK(lib.highestNumber("alpha", top) && top == 0x2A);
+    }
+    World w;
+    adopt(w, "alpha");
+    const uint32_t g = saveNow(w);
+    const uint32_t n = g + 4;
+    w.sd.files[genFile("alpha", n, ".bin")] = pattern(3, 300);
+    std::string up = genFile("alpha", n, ".json");
+    for (size_t k = up.rfind('/') + 1; k < up.size(); ++k) up[k] = char(std::toupper((unsigned char)up[k]));
+    w.sd.files[up] = {'{', '}'};
+    w.sd.settle();
+    const auto before = w.sd.files;
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    Asked a;
+    a.answer = true;
+    std::vector<PrunePlan> plans;
+    CHECK(e.prune(appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
+    for (const PrunePlan &p : a.shown)
+        for (const PruneItem &i : p.items) CHECK(i.gen != n);
+    CHECK(w.sd.files == before);
+}
+
+// "File left" means the sidecar's removal was reported done and a listing shows it gone. A sidecar
+// removal the card reports failed, although a listing no longer shows the sidecar (a stale
+// directory cache after a failed sync could show this), is "unknown"; a retry offers the copy as an
+// unfinished one and finishes.
+static void test_a_sidecar_removal_reported_failed_is_unknown_not_file_left() {
+    World w;
+    adopt(w, "alpha");
+    std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
+    const std::string side = genFile("alpha", g[0], ".json");
+    w.sd.silentRemove = [&](const std::string &p) { return p == side; };
+    std::vector<PrunePlan> plans;
+    size_t removed = 0;
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        e.load();
+        CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::PruneIncomplete && removed == 0);
+    }
+    CHECK(plans.size() == 1 && plans[0].items.size() == 2);
+    if (plans.size() == 1 && plans[0].items.size() == 2) {
+        CHECK(plans[0].items[0].result == PruneResult::Unknown);
+        CHECK(plans[0].items[1].result == PruneResult::NotTried);
+    }
+    CHECK(!onCard(w, "alpha", g[0], ".json") && onCard(w, "alpha", g[0], ".bin"));
+    w.sd.silentRemove = nullptr;
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    e.load();
+    CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::Ok && removed == 2);
+    CHECK(!onCard(w, "alpha", g[0], ".bin") && !onCard(w, "alpha", g[1], ".bin"));
+    CHECK(savedState(w, "alpha", g[2]) && verifiedCopyIs(w, "alpha", g[3], w.latest["alpha"]));
+}
+
 #define LC_PRUNE_TESTS                                                                                       \
     T(test_prune_removes_nothing_unless_the_owner_confirms_the_list),                                        \
         T(test_prune_screens_confirm_only_on_the_remove_line),                                               \
@@ -537,4 +603,6 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
         T(test_a_card_pulled_mid_prune_is_never_reported_as_removed),                                        \
         T(test_prune_trusts_only_complete_listings),                                                         \
         T(test_prune_never_offers_the_latest_copy_without_its_sidecar),                                      \
-        T(test_prune_reports_only_what_the_owner_was_asked_about),
+        T(test_prune_reports_only_what_the_owner_was_asked_about),                                           \
+        T(test_numbers_on_the_card_are_read_ignoring_case),                                                  \
+        T(test_a_sidecar_removal_reported_failed_is_unknown_not_file_left),

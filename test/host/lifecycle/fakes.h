@@ -3,11 +3,13 @@
 //  * flash: erase sets 0xFF per 4 KiB sector; program ANDs bytes (NOR 1 -> 0 only). Every
 //    sector erase and every program call is one step; a cut tears the operation in progress
 //    (TearMode) and throws PowerLoss.
-//  * SD: files in a map. Every write chunk, remove and mkdir is one step; a cut keeps a prefix
-//    of the file being written. Files written in the current boot session can revert at the
-//    next cut (SD-REVERT); at a clean reboot they become durable (the barrier's assumption).
+//  * SD: files in a map, created only exclusively (as FatFs's FA_CREATE_NEW). Every create,
+//    write chunk, remove and mkdir is one step; a cut keeps a prefix of the file being written.
+//    Files written in the current boot session can revert at the next cut (SD-REVERT); at a
+//    clean reboot they become durable (the barrier's assumption).
 #pragma once
 #include "lc_ports.h"
+#include <cctype>
 #include <functional>
 #include <map>
 #include <set>
@@ -88,14 +90,18 @@ public:
     long free = -1;                                     // < 0 unlimited
     long cluster = 0;                                   // > 0: space is taken in whole clusters
     long lostTail = 0;                                  // bytes lost at close
-    std::function<bool(const std::string &)> failWrite; // fail (no cut) a write to this path
-    std::function<void(const std::string &)> onWrite;   // observes every file write
+    std::function<bool(const std::string &)> failWrite;   // the create fails (no cut), nothing made
+    std::function<void(const std::string &)> onWrite;     // observes every create
+    std::function<bool(const std::string &)> strayCreate; // the create fails after making an entry
+    // The k-th write of the new file fails (k = its number of chunks: the close).
+    std::function<bool(const std::string &, size_t)> failChunk;
     std::function<bool(const std::string &)> failRead;
     std::function<bool(const std::string &)> failRemove;   // fail (no cut) a remove of this path
     std::function<bool(const std::string &)> staleRemove;  // report a remove done but keep the file
     std::function<bool(const std::string &)> failList;     // fail a directory listing (I/O error)
     std::function<bool(const std::string &)> silentRemove; // remove the file but report a failure
     std::function<bool(const std::string &)> blindExists;  // exists() false although the file is there
+    std::function<bool(const std::string &)> hideFromList; // a listing that reads as complete misses it
     // The device reports the card present once mounted, even after it is pulled (no card detect):
     // with this set, a pulled card stays "present" while every access to it fails.
     bool stickyMount = false;
@@ -124,32 +130,53 @@ public:
         }
         return true;
     }
-    bool write(const char *p, lc::ByteSource &src, uint32_t len) override {
-        if (!inserted) return false;
+    // Exclusive, as FatFs's FA_CREATE_NEW: refused when the directory holds an entry of that name
+    // in any case (FAT names ignore case); there is no call that writes into an existing file.
+    // A create can fail before making anything (failWrite), after making an empty entry
+    // (strayCreate: the device can't tell these apart), or at any write or the close of the new
+    // file (failChunk, a full card, a pulled card), leaving that much of it.
+    Created create(const char *p, lc::ByteSource &src, uint32_t len) override {
+        if (!inserted) return Created::Refused;
         std::string path(p);
-        if (!dirs.count(path.substr(0, path.rfind('/')))) return false;
+        if (!dirs.count(path.substr(0, path.rfind('/')))) return Created::Refused;
         if (onWrite) onWrite(path);
-        if (failWrite && failWrite(path)) return false;
+        if (taken(path) || (failWrite && failWrite(path))) return Created::Refused;
         step();
-        if (free >= 0) free += long(charge(files[path].size()));
         files[path].clear();
+        if (strayCreate && strayCreate(path)) return Created::Refused;
         std::vector<uint8_t> buf(4096);
-        for (uint32_t done = 0; done < len;) {
+        size_t k = 0;
+        for (uint32_t done = 0; done < len; ++k) {
             size_t n = std::min<size_t>(4096, len - done);
-            if (!src.get(buf.data(), n)) return false;
+            if (!src.get(buf.data(), n) || (failChunk && failChunk(path, k))) return Created::Partial;
             const long more = long(charge(files[path].size() + n) - charge(files[path].size()));
-            if (free >= 0 && more > free) return false; // card full: a short file remains
+            if (free >= 0 && more > free) return Created::Partial; // card full: a short file remains
             step();
             files[path].insert(files[path].end(), buf.begin(), buf.begin() + n);
             if (free >= 0) free -= more;
             done += uint32_t(n);
-            if (!inserted) return false;
+            if (!inserted) return Created::Partial;
         }
         if (lostTail > 0) {
             auto &v = files[path];
             v.resize(v.size() > size_t(lostTail) ? v.size() - lostTail : 0);
         }
-        return true;
+        return failChunk && failChunk(path, k) ? Created::Partial : Created::Written;
+    }
+    // An entry of this name in the same directory, file or directory, compared ignoring case.
+    bool taken(const std::string &path) const {
+        auto same = [&path](const std::string &other) {
+            if (other.size() != path.size()) return false;
+            for (size_t i = 0; i < path.size(); ++i)
+                if (std::tolower((unsigned char)other[i]) != std::tolower((unsigned char)path[i]))
+                    return false;
+            return true;
+        };
+        for (const auto &kv : files)
+            if (same(kv.first)) return true;
+        for (const std::string &d : dirs)
+            if (same(d)) return true;
+        return false;
     }
     bool remove(const char *p) override {
         if (!inserted || !files.count(p)) return false;
@@ -186,7 +213,8 @@ public:
         // (reverse), so nothing can rely on order.
         for (auto it = files.rbegin(); it != files.rend(); ++it)
             if (it->first.compare(0, prefix.size(), prefix) == 0 &&
-                it->first.find('/', prefix.size()) == std::string::npos)
+                it->first.find('/', prefix.size()) == std::string::npos &&
+                !(hideFromList && hideFromList(it->first)))
                 v.visit(it->first.c_str() + prefix.size());
         return true;
     }

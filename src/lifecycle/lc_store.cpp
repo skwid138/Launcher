@@ -306,6 +306,14 @@ Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &da
 }
 
 namespace {
+// Names compared as FAT compares them: ignoring (ASCII) case. FatFs opens, creates and removes a
+// file whatever case its name is given in, so every reading of the card's names folds case too.
+bool sameName(const char *a, const char *b) {
+    for (; *a && *b; ++a, ++b)
+        if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
+    return *a == *b;
+}
+
 // Calls fn(number, isJson) for every "<8 hex>.bin" / "<8 hex>.json" name in a directory.
 template <typename F> struct NumberVisitor : Storage::NameVisitor {
     F fn;
@@ -314,12 +322,12 @@ template <typename F> struct NumberVisitor : Storage::NameVisitor {
         const char *slash = std::strrchr(name, '/');
         const char *base = slash ? slash + 1 : name;
         const size_t n = std::strlen(base);
-        const bool json = n == 13 && std::strcmp(base + 8, ".json") == 0;
-        const bool bin = n == 12 && std::strcmp(base + 8, ".bin") == 0;
+        const bool json = n == 13 && sameName(base + 8, ".json");
+        const bool bin = n == 12 && sameName(base + 8, ".bin");
         if (!json && !bin) return;
         uint32_t v = 0;
         for (int i = 0; i < 8; ++i) {
-            char c = base[i];
+            char c = char(std::tolower((unsigned char)base[i]));
             int x = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
             if (x < 0) return;
             v = v * 16 + uint32_t(x);
@@ -347,7 +355,8 @@ bool Library::highestNumber(const char *app, uint32_t &top) {
     top = 0;
     char dir[kPathMax];
     std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
-    if (!sd_.exists(dir)) return true;
+    // From a listing only: exists() reads an I/O error as "absent". A directory that isn't there
+    // fails the listing too, and the caller keeps the record's own next number.
     auto visitor = numbers([&top](uint32_t v, bool) {
         if (v > top) top = v;
     });
@@ -402,10 +411,16 @@ Status Library::writeGeneration(
     std::snprintf(dir, sizeof dir, "/lc/state/%s", app);
     genPath(bin, app, gen, ".bin");
     genPath(side, app, gen, ".json");
-    // A number is used once: never write over a copy (or the sidecar of one) already there.
-    if (sd_.exists(bin) || sd_.exists(side)) return Status::CaptureFailed;
     if (!sd_.makeDirs(dir)) return gone(Status::CaptureFailed);
-    if (!sd_.write(bin, src, data.size)) return dropFile(bin);
+    // A number is used once: never write over a copy, or the sidecar of one, already there. Only a
+    // complete listing shows a name free (exists() reads an I/O error as "absent"). The creates are
+    // exclusive besides, so a name the listing missed is refused too, and only a file this call
+    // created is ever removed again.
+    bool hasSide = true, hasCopy = true;
+    if (!filesOnCard(app, gen, hasSide, hasCopy) || hasSide || hasCopy) return gone(Status::CaptureFailed);
+    const Storage::Created copy = sd_.create(bin, src, data.size);
+    if (copy == Storage::Created::Refused) return gone(Status::CaptureFailed);
+    if (copy != Storage::Created::Written) return dropFile(bin);
     // Read the file back in full: what the card returns must be what flash held.
     Digest back;
     uint32_t size = 0;
@@ -429,14 +444,14 @@ Status Library::writeGeneration(
     );
     if (n <= 0 || size_t(n) >= sizeof json) return dropFile(bin);
     TextSource text(json);
-    if (!sd_.write(side, text, uint32_t(n))) {
-        sd_.remove(side);
-        return dropFile(bin);
-    }
+    const Storage::Created sidecar = sd_.create(side, text, uint32_t(n));
+    if (sidecar == Storage::Created::Refused) return dropFile(bin); // the copy is ours, the name not
     Generation g;
-    if (verifyGeneration(app, gen, data, g) != Status::Ok || g.sha != sha || g.format != format) {
-        sd_.remove(side);
-        return dropFile(bin);
+    if (sidecar != Storage::Created::Written || verifyGeneration(app, gen, data, g) != Status::Ok ||
+        g.sha != sha || g.format != format) {
+        // Both files are this call's own: the sidecar goes first, the copy only once it is gone.
+        removeGeneration(app, gen);
+        return gone(Status::CaptureFailed);
     }
     return Status::Ok;
 }
@@ -452,33 +467,30 @@ bool Library::filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &co
         const char *side, *bin;
         bool &hasSide, &hasBin;
         Match(const char *s, const char *b, bool &hs, bool &hb) : side(s), bin(b), hasSide(hs), hasBin(hb) {}
-        static bool same(const char *a, const char *b) {
-            for (; *a && *b; ++a, ++b)
-                if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
-            return *a == *b;
-        }
         void visit(const char *name) override {
             const char *slash = std::strrchr(name, '/');
             const char *base = slash ? slash + 1 : name;
-            hasSide = hasSide || same(base, side);
-            hasBin = hasBin || same(base, bin);
+            hasSide = hasSide || sameName(base, side);
+            hasBin = hasBin || sameName(base, bin);
         }
     } match(sideName, binName, sidecar, copy);
     return sd_.list(dir, match);
 }
 
-bool Library::removeGeneration(const char *app, uint32_t gen) {
+bool Library::removeGeneration(const char *app, uint32_t gen, bool *sidecarGone) {
     // Only a complete listing is evidence: on the device exists() reads an I/O error as "absent".
     // The sidecar goes first (without it the file is no longer a generation), and the copy is
     // touched only once a listing shows the sidecar gone: a sidecar left without its copy would
     // name a saved state that no longer exists.
     bool side = false, copy = false;
     char path[kPathMax];
+    if (sidecarGone) *sidecarGone = false;
     if (!filesOnCard(app, gen, side, copy)) return false;
     if (side) {
         genPath(path, app, gen, ".json");
         if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || side) return false;
     }
+    if (sidecarGone) *sidecarGone = true;
     if (copy) {
         genPath(path, app, gen, ".bin");
         if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || copy) return false;
