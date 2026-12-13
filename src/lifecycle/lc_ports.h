@@ -56,8 +56,8 @@ public:
 
 // The SD card, as far as the lifecycle needs it. Paths are absolute ("/lc/...").
 // What these calls establish is limited: create() returning Written means the card accepted the
-// bytes and the file was closed, not that they survive a power cut. A later read() in another
-// boot session is the only durability evidence the engine uses (the barrier).
+// bytes and the file was closed, not that they survive a power cut. A later read() in a boot that
+// began from power-on is the only durability evidence the engine uses (the barrier).
 class Storage {
 public:
     virtual ~Storage() = default;

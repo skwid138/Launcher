@@ -30,7 +30,7 @@ static void test_prune_removes_nothing_unless_the_owner_confirms_the_list() {
     w.sd.files[genFile("alpha", loose, ".bin")] = pattern(4, 3000); // a failed attempt
     w.sd.settle();
     const auto before = w.sd.files;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     Asked a;
     std::vector<PrunePlan> plans;
@@ -132,7 +132,7 @@ static void test_prune_stops_at_a_failed_removal_and_a_retry_finishes() {
     ask1.answer = true;
     std::vector<PrunePlan> plans;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.prune(appIds({"alpha", "bravo"}), 1, ask, &ask1, plans) == Status::PruneIncomplete);
     }
@@ -153,7 +153,7 @@ static void test_prune_stops_at_a_failed_removal_and_a_retry_finishes() {
     w.sd.failRemove = nullptr;
     Asked ask2;
     ask2.answer = true;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.prune(appIds({"alpha", "bravo"}), 1, ask, &ask2, plans) == Status::Ok);
     CHECK(ask2.shown.size() == 2 && ask2.shown[0].items.size() == 1 && ask2.shown[0].items[0].gen == a[1]);
@@ -174,7 +174,7 @@ static void test_a_removal_the_card_does_not_carry_out_is_never_reported() {
         std::vector<PrunePlan> plans;
         size_t removed = 0;
         {
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::PruneIncomplete && removed == 0);
         }
@@ -184,7 +184,7 @@ static void test_a_removal_the_card_does_not_carry_out_is_never_reported() {
         CHECK(plans[0].items[1].result == PruneResult::NotTried && savedState(w, "alpha", g[1]));
         CHECK(onCard(w, "alpha", g[0], ".bin") && onCard(w, "alpha", g[0], ".json") == !which);
         w.sd.staleRemove = nullptr;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::Ok && removed == 2);
         CHECK(plans.size() == 1 && plans[0].items.size() == 2 && plans[0].items[which].gen == g[0]);
@@ -205,7 +205,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     base.sd.settle();
     {
         World w = base;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -242,7 +242,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     }
     {
         World w = base;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -256,7 +256,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     {
         World w = base;
         const auto before = w.sd.files;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -271,7 +271,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
     {
         World w = base;
         const auto before = w.sd.files;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -294,7 +294,7 @@ static void test_prune_lists_unfinished_copies_in_order_and_skips_unreadable_one
     w.sd.files[genFile("alpha", b, ".bin")] = pattern(7, 200);
     w.sd.files[genFile("alpha", c, ".bin")] = pattern(8, 300);
     w.sd.failRead = [&](const std::string &p) { return p == genFile("alpha", b, ".bin"); };
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     Asked q;
     std::vector<PrunePlan> plans;
@@ -318,7 +318,7 @@ static void test_prune_rechecks_the_record_after_the_answer() {
     base.sd.settle();
     {
         World w = base;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -346,7 +346,7 @@ static void test_prune_rechecks_the_record_after_the_answer() {
     {
         World w = base;
         const auto before = w.sd.files;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -384,7 +384,7 @@ static void test_a_card_pulled_mid_prune_is_never_reported_as_removed() {
             };
             if (at == 1) w.sd.failRead = pull;
             if (at == 2) w.sd.staleRemove = pull;
-            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+            Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
             e.load();
             Asked a;
             a.answer = true;
@@ -424,7 +424,7 @@ static void test_prune_trusts_only_complete_listings() {
         std::vector<uint32_t> g = saves(w, "alpha", 2, 5);
         w.sd.blindExists = [&](const std::string &p) { return p.find("/lc/state/") == 0; };
         size_t removed = 0;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok && removed == 2);
         CHECK(!onCard(w, "alpha", g[0], ".json") && !onCard(w, "alpha", g[0], ".bin"));
@@ -446,7 +446,7 @@ static void test_prune_trusts_only_complete_listings() {
             w.sd.silentRemove = [&](const std::string &p) { return p == genFile("alpha", g[0], ".bin"); };
         }
         const auto before = w.sd.files;
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -471,7 +471,7 @@ static void test_prune_never_offers_the_latest_copy_without_its_sidecar() {
     std::vector<uint32_t> g = saves(w, "alpha", 2, 4);
     w.sd.files.erase(genFile("alpha", g[2], ".json"));
     w.sd.settle();
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     Asked a;
     a.answer = true;
@@ -492,7 +492,7 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
         w.sd.dirs.insert("/lc/state/bravo");
         int bravo = 0;
         w.sd.failList = [&](const std::string &d) { return d == "/lc/state/bravo" && ++bravo == 2; };
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -510,7 +510,7 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
             if (armed && ++n == 5) w.sd.inserted = false;
             return false;
         };
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         Asked a;
         a.answer = true;
@@ -550,7 +550,7 @@ static void test_numbers_on_the_card_are_read_ignoring_case() {
     w.sd.files[up] = {'{', '}'};
     w.sd.settle();
     const auto before = w.sd.files;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     Asked a;
     a.answer = true;
@@ -574,7 +574,7 @@ static void test_a_sidecar_removal_reported_failed_is_unknown_not_file_left() {
     std::vector<PrunePlan> plans;
     size_t removed = 0;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::PruneIncomplete && removed == 0);
     }
@@ -585,7 +585,7 @@ static void test_a_sidecar_removal_reported_failed_is_unknown_not_file_left() {
     }
     CHECK(!onCard(w, "alpha", g[0], ".json") && onCard(w, "alpha", g[0], ".bin"));
     w.sd.silentRemove = nullptr;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(pruneApp(e, "alpha", 2, removed, &plans) == Status::Ok && removed == 2);
     CHECK(!onCard(w, "alpha", g[0], ".bin") && !onCard(w, "alpha", g[1], ".bin"));

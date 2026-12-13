@@ -1,7 +1,7 @@
 // Behaviour tests of the switching flows (included by test_lifecycle.cpp).
 
 static uint32_t saveNow(World &w) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     uint32_t gen = 0;
     Status s = e.save(gen);
@@ -10,7 +10,7 @@ static uint32_t saveNow(World &w) {
 }
 
 static Status resumeNow(World &w) {
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     return e.resume();
 }
@@ -64,7 +64,7 @@ static std::vector<AppId> appIds(std::initializer_list<const char *> names) {
 
 static void test_blank_record_refuses_everything_but_setup() {
     World w;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     CHECK(e.load() == RecordLoad::Blank);
     CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::RecordBlank);
     uint32_t gen = 0;
@@ -146,7 +146,7 @@ static void test_the_barrier_needs_a_later_boot_session() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
         CHECK(e.resume() == Status::NeedsReboot); // same session: still waiting
@@ -167,7 +167,7 @@ static void test_a_copy_lost_across_the_reboot_is_taken_again_before_overwriting
     adopt(w, "alpha");
     w.sd.settle();
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
@@ -188,7 +188,7 @@ static void test_a_copy_saved_in_an_earlier_session_spares_the_extra_reboot() {
     adopt(w, "alpha");
     saveNow(w);
     w.reboot();
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::Ok);
     CHECK(w.slotApp() == "bravo");
@@ -198,10 +198,74 @@ static void test_a_copy_saved_in_the_same_session_still_waits_for_the_barrier() 
     World w;
     adopt(w, "alpha");
     saveNow(w);
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     CHECK(w.data() == w.latest["alpha"]);
+}
+
+// The owner's barrier is a full power cycle with USB unplugged. A reboot without one (a software
+// reset, a deep-sleep wake, a watchdog) never passes it, however often: nothing is overwritten,
+// the guest stays disabled, and the record keeps the switch until a boot that began from power-on
+// resumes it.
+static void test_the_barrier_needs_a_power_cycle_not_a_reboot() {
+    World w;
+    adopt(w, "alpha");
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
+    }
+    for (int i = 0; i < 3; ++i) {
+        w.reboot(false, false);
+        CHECK(resumeNow(w) == Status::NeedsReboot);
+        CHECK(w.data() == w.latest["alpha"] && w.head() != 0xE9 && !launchable(w));
+        Record r = recordOf(w);
+        CHECK(r.pending() && r.op.phase == Phase::Captured);
+    }
+    w.reboot();
+    CHECK(resumeNow(w) == Status::Ok);
+    CHECK(w.slotApp() == "bravo" && w.data() == blank() && w.sdHasCopy("alpha", w.latest["alpha"]));
+}
+
+// Why a reboot isn't the barrier: the card kept power, so a copy it reported written can still be
+// lost when the power does go. The power-on boot then finds the copy gone and captures again under
+// a new number instead of overwriting its source.
+static void test_a_copy_lost_after_a_reboot_without_a_power_cycle_is_taken_again() {
+    World w;
+    adopt(w, "alpha");
+    w.sd.settle();
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
+    }
+    w.reboot(false, false);
+    CHECK(resumeNow(w) == Status::NeedsReboot && w.data() == w.latest["alpha"]);
+    w.reboot(true); // the power goes, and the card reverts what it never stored
+    CHECK(!w.sdHasCopy("alpha", w.latest["alpha"]));
+    CHECK(resumeNow(w) == Status::NeedsReboot); // captured again
+    CHECK(w.data() == w.latest["alpha"] && w.sdHasCopy("alpha", w.latest["alpha"]));
+    w.reboot();
+    CHECK(resumeNow(w) == Status::Ok);
+    CHECK(w.data() == blank() && w.sdHasCopy("alpha", w.latest["alpha"]));
+}
+
+// A copy saved before a reboot without a power cycle is no more durable than one written now: the
+// switch still waits for a power-on boot.
+static void test_a_copy_saved_before_a_reboot_without_a_power_cycle_still_waits() {
+    World w;
+    adopt(w, "alpha");
+    saveNow(w);
+    w.reboot(false, false);
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
+    }
+    CHECK(w.data() == w.latest["alpha"] && !launchable(w));
+    w.reboot();
+    CHECK(resumeNow(w) == Status::Ok && w.slotApp() == "bravo");
 }
 
 // Lab model: safeguard flaw 2: a same-app restore rolled newer live data back.
@@ -306,7 +370,7 @@ static void test_a_resumed_switch_never_falls_back_to_an_older_generation() {
     CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
     w.run("alpha", 7); // new data, so leaving alpha needs a capture and the barrier
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Restore, 0}) == Status::NeedsReboot);
         CHECK(e.record().op.restore.gen == b2);
@@ -321,7 +385,7 @@ static void test_a_resumed_switch_never_falls_back_to_an_older_generation() {
     CHECK(!launchable(w));
     // The owner accepts the loss of b2 explicitly and picks b1.
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.abort() == Status::NotAllowedInPhase);
         CHECK(e.recover(Choice::Restore, b1) == Status::Ok);
@@ -340,7 +404,7 @@ static void test_recovery_can_choose_a_deliberate_fresh_start() {
     CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
     w.run("alpha", 7);
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Restore, b1}) == Status::NeedsReboot);
     }
@@ -348,7 +412,7 @@ static void test_recovery_can_choose_a_deliberate_fresh_start() {
     w.sd.inserted = true;
     w.sd.files.erase(genFile("bravo", b1, ".bin")); // its sidecar stays: a corrupt generation
     CHECK(resumeNow(w) == Status::GenerationCorrupt);
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.recover(Choice::Keep, 0) == Status::BadRequest);
     CHECK(e.recover(Choice::Fresh, 0) == Status::Ok);
@@ -359,7 +423,7 @@ static void test_abort_before_any_overwrite_reenables_the_outgoing_guest() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
         CHECK(w.head() == 0x00);
@@ -375,12 +439,12 @@ static void test_abort_without_the_outgoing_package_leaves_it_disabled() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
     w.sd.files.erase("/lc/pkg/alpha/alpha.bin");
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.abort() == Status::OutgoingPackageUnavailable);
     CHECK(w.head() != 0xE9);
@@ -472,7 +536,7 @@ static void test_a_package_changed_mid_operation_is_never_enabled() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
@@ -497,7 +561,7 @@ static void test_a_full_card_is_refused_before_any_write() {
     auto before = w.flash.mem;
     CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::SdFull);
     uint32_t gen = 0;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.save(gen) == Status::SdFull);
     CHECK(w.flash.mem == before);
@@ -524,7 +588,7 @@ static void test_a_short_copy_is_never_committed() {
     w.sd.lostTail = 100;
     uint32_t gen = 0;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.save(gen) == Status::CaptureFailed);
     }
@@ -540,7 +604,7 @@ static void test_card_removal_mid_operation_waits_and_resumes() {
     World w;
     adopt(w, "alpha");
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
@@ -561,7 +625,7 @@ static void test_an_nvs_wipe_leaves_ownership_and_pending_operations_intact() {
     w.initial = w.flash.mem;
     CHECK(launchable(w));
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
     }
@@ -584,7 +648,7 @@ static void test_prune_keeps_the_newest_and_never_runs_while_pending() {
     }
     size_t removed = 0;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 0, removed) == Status::BadRequest);
         CHECK(pruneApp(e, "alpha", 2, removed) == Status::Ok);
@@ -599,7 +663,7 @@ static void test_prune_keeps_the_newest_and_never_runs_while_pending() {
         w.sd.files.count(genFile("alpha", gens[2], ".bin"))
     );
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) != Status::Ok);
         CHECK(pruneApp(e, "alpha", 1, removed) == Status::OpPending);
@@ -654,7 +718,7 @@ static void test_removing_a_copy_needs_a_complete_listing() {
 
 static void test_discard_is_explicit_and_spares_no_data() {
     World w;
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     CHECK(e.discard() == Status::Ok); // blank record: start empty
     CHECK(w.head() == 0x00);
@@ -798,7 +862,7 @@ static void test_a_lost_latest_copy_is_never_silently_replaced_by_an_older_one()
 static void test_a_record_write_the_chip_drops_is_detected() {
     World w;
     adopt(w, "alpha");
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
     w.flash.ignoreProgram = [](uint32_t a, size_t) { return a >= kRec && a < kRec + kRecSize; };
     CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::RecordWriteFailed);
@@ -828,7 +892,7 @@ static void test_prune_keeps_the_latest_copy_even_when_outnumbered() {
     w.sd.files[genFile("alpha", foreign, ".json")] = std::vector<uint8_t>(side.begin(), side.end());
     size_t removed = 0;
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(pruneApp(e, "alpha", 1, removed) == Status::Ok);
     }
@@ -855,7 +919,7 @@ static void test_a_swapped_pinned_copy_is_refused_before_erasing() {
     CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
     w.run("alpha", 7);
     {
-        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
         CHECK(e.beginSwitch({"bravo", Choice::Restore, b1}) == Status::NeedsReboot);
     }
@@ -929,7 +993,7 @@ static void test_a_record_with_mismatched_owners_never_launches() {
     Record cur;
     CHECK(st.load(cur) == RecordLoad::Ok);
     CHECK(st.store(r));
-    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session);
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     CHECK(e.load() == RecordLoad::Ok && e.record().data.owner.equals("bravo"));
     CHECK(w.head() == 0xE9 && w.slotApp() == "alpha");
     CHECK(!e.launchAllowed());
@@ -996,6 +1060,9 @@ static void test_a_copy_of_another_partition_shape_is_refused() {
         T(test_a_copy_lost_across_the_reboot_is_taken_again_before_overwriting),                             \
         T(test_a_copy_saved_in_an_earlier_session_spares_the_extra_reboot),                                  \
         T(test_a_copy_saved_in_the_same_session_still_waits_for_the_barrier),                                \
+        T(test_the_barrier_needs_a_power_cycle_not_a_reboot),                                                \
+        T(test_a_copy_lost_after_a_reboot_without_a_power_cycle_is_taken_again),                             \
+        T(test_a_copy_saved_before_a_reboot_without_a_power_cycle_still_waits),                              \
         T(test_restoring_the_same_app_saves_its_newer_live_data_first),                                      \
         T(test_keep_reinstalls_the_same_app_without_touching_its_data),                                      \
         T(test_keep_refuses_another_apps_data_or_another_format),                                            \
