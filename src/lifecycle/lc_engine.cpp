@@ -134,9 +134,11 @@ Digest layoutFingerprint(Hasher &sha, const ManagedLayout &l, bool &ok) {
 }
 
 Engine::Engine(
-    Flash &flash, Storage &sd, Hasher &sha, ImageCheck &check, const ManagedLayout &layout, uint32_t session
+    Flash &flash, Storage &sd, Hasher &sha, ImageCheck &check, const ManagedLayout &layout, uint32_t session,
+    bool afterPowerOn
 )
     : flash_(flash, *this), sd_(sd), sha_(sha), check_(check), layout_(layout), session_(session),
+      afterPowerOn_(afterPowerOn),
       store_(
           flash_, sha, layout.record.offset, layout.recordSectors,
           layoutFingerprint(sha, layout, fingerprintOk_)
@@ -201,6 +203,10 @@ void Engine::setLatest(const AppId &app, const GenRef &gen) {
 // Generation numbers come from the record, but a card can hold numbers this record never issued
 // (a record restored from an older flash image, a second device sharing the card): start above
 // every number already on the card, so no copy is ever written over.
+// The owner's barrier is a full power cycle (USB unplugged): what was written in an earlier boot
+// is taken as durable only in a boot that began from power-on, which came after those writes.
+bool Engine::barrierPassed(uint32_t writtenIn) const { return writtenIn != session_ && afterPowerOn_; }
+
 uint32_t Engine::reserveGeneration(const char *app) {
     uint32_t n = rec_.nextGen ? rec_.nextGen : 1;
     uint32_t top = 0;
@@ -593,8 +599,9 @@ Status Engine::leaving() {
             g.sha == live && g.format == rec_.data.format) {
             rec_.op.capture.sha = live;
             setLatest(rec_.data.owner, rec_.op.capture);
-            // Written in an earlier boot and read back intact now: the barrier has passed.
-            if (g.session != session_) return toWriting();
+            // Written before the power cycle this boot began with, read back intact now: the
+            // barrier has passed.
+            if (barrierPassed(g.session)) return toWriting();
             rec_.op.captureSession = session_;
             rec_.op.phase = Phase::Captured;
             return commit() ? Status::NeedsReboot : Status::RecordWriteFailed;
@@ -622,7 +629,7 @@ Status Engine::captured() {
     // again before anything else, so it can't run while its copy is checked or its data replaced.
     Status s = disableImage();
     if (s != Status::Ok) return s;
-    if (rec_.op.captureSession == session_) return Status::NeedsReboot;
+    if (!barrierPassed(rec_.op.captureSession)) return Status::NeedsReboot;
     Digest live;
     if (!hashRange(layout_.data.offset, layout_.data.size, nullptr, 0, live)) return Status::FlashError;
     Generation g;
@@ -928,7 +935,7 @@ bool Engine::launchAllowed() {
 const char *statusText(Status s) {
     switch (s) {
         case Status::Ok: return "Done";
-        case Status::NeedsReboot: return "Reboot to verify the copy";
+        case Status::NeedsReboot: return "Power off, unplug USB, power on";
         case Status::LayoutMismatch: return "Layout mismatch";
         case Status::RecordBlank: return "Not set up";
         case Status::RecordCorrupt: return "Record corrupt";
