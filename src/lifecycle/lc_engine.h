@@ -47,7 +47,8 @@ enum class PruneResult : uint8_t {
     Failed,   // a listing shows it still there: still a saved state (or unfinished copy) as shown
     FileLeft, // its sidecar went, its copy file stayed: no longer a saved state; offered again
     Changed,  // no longer what the owner was shown (or now the latest kept state): left alone
-    Unknown,  // removal attempted, but the card could not be listed afterwards: state unknown
+    Unknown,  // removal attempted, but the card could not be listed afterwards, or what it lists
+              // disagrees with what it reported: state unknown
 };
 struct PruneItem {
     uint32_t gen;    // the number its files are named by

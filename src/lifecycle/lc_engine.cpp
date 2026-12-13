@@ -866,10 +866,16 @@ PruneResult Engine::removeItem(const char *app, const PruneItem &item) {
             return PruneResult::Changed;
         if (s != Status::Ok) return PruneResult::NotTried;
     }
-    const bool gone = lib_.removeGeneration(app, item.gen);
+    bool sidecarGone = false;
+    const bool gone = lib_.removeGeneration(app, item.gen, &sidecarGone);
     if (!lib_.filesOnCard(app, item.gen, side, copy)) return PruneResult::Unknown;
     if (side) return PruneResult::Failed;
-    if (copy) return item.unfinished ? PruneResult::Failed : PruneResult::FileLeft;
+    // "File left" only when the sidecar's removal was reported done and then seen done: a removal
+    // the card reported failed can't be taken as done because a listing no longer shows the file.
+    if (copy) {
+        if (item.unfinished) return PruneResult::Failed;
+        return sidecarGone ? PruneResult::FileLeft : PruneResult::Unknown;
+    }
     return gone ? PruneResult::Removed : PruneResult::Unknown;
 }
 

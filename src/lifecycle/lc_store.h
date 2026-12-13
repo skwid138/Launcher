@@ -91,8 +91,10 @@ public:
         const Digest &sha, uint32_t session
     );
     // Removes the sidecar, then the copy, each only once a complete listing shows the step before
-    // it done. True only when a listing afterwards shows neither file.
-    bool removeGeneration(const char *app, uint32_t gen);
+    // it done. True only when a listing afterwards shows neither file. `sidecarGone`, if given, is
+    // set when the sidecar's removal was reported done and a listing then showed it gone (or there
+    // was none): only then is a copy left behind known to have lost its sidecar.
+    bool removeGeneration(const char *app, uint32_t gen, bool *sidecarGone = nullptr);
     // Which of `gen`'s two files a complete listing of the app's directory shows (names compared
     // ignoring case, as FAT does). False when the listing fails: nothing is known then.
     bool filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &copy);

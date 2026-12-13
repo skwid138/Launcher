@@ -477,18 +477,20 @@ bool Library::filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &co
     return sd_.list(dir, match);
 }
 
-bool Library::removeGeneration(const char *app, uint32_t gen) {
+bool Library::removeGeneration(const char *app, uint32_t gen, bool *sidecarGone) {
     // Only a complete listing is evidence: on the device exists() reads an I/O error as "absent".
     // The sidecar goes first (without it the file is no longer a generation), and the copy is
     // touched only once a listing shows the sidecar gone: a sidecar left without its copy would
     // name a saved state that no longer exists.
     bool side = false, copy = false;
     char path[kPathMax];
+    if (sidecarGone) *sidecarGone = false;
     if (!filesOnCard(app, gen, side, copy)) return false;
     if (side) {
         genPath(path, app, gen, ".json");
         if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || side) return false;
     }
+    if (sidecarGone) *sidecarGone = true;
     if (copy) {
         genPath(path, app, gen, ".bin");
         if (!sd_.remove(path) || !filesOnCard(app, gen, side, copy) || copy) return false;
