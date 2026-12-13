@@ -14,6 +14,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <dirent.h>
+#include <fcntl.h>
 #include <esp_app_format.h>
 #include <esp_attr.h>
 #include <esp_flash.h>
@@ -25,6 +26,7 @@
 #include <memory>
 #include <new>
 #include <psa/crypto.h>
+#include <unistd.h>
 
 namespace lc {
 
@@ -87,8 +89,8 @@ public:
     }
 };
 
-// The SD card through Launcher's mount. File::close() reports nothing, so write() returning true
-// means only that the card took the bytes; the engine reads everything back.
+// The SD card through Launcher's mount (FatFs behind the ESP-IDF VFS). Written means only that the
+// card took the bytes and FatFs closed the file; the engine reads everything back.
 class SdStorage : public Storage {
 public:
     // Stays true after the card is pulled: the slot has no card detect.
@@ -97,7 +99,7 @@ public:
         uint64_t total = SDM.totalBytes(), used = SDM.usedBytes();
         return total >= used && total ? int64_t(total - used) : -1;
     }
-    // fopen-based: an I/O error reads as "absent". The prune never relies on it (lc_store).
+    // fopen-based: an I/O error reads as "absent". Neither prune nor a save relies on it (lc_store).
     bool exists(const char *p) override { return present() && SDM.exists(p); }
     bool read(const char *p, ByteSink &sink, uint32_t &size) override {
         if (!present()) return false;
@@ -115,20 +117,30 @@ public:
         f.close();
         return ok;
     }
-    bool write(const char *p, ByteSource &src, uint32_t len) override {
-        if (!present()) return false;
-        File f = SDM.open(p, FILE_WRITE);
-        if (!f) return false;
+    // Exclusive: open(O_CREAT | O_EXCL) becomes FatFs's FA_CREATE_NEW (vfs_fat.c fat_mode_conv),
+    // and f_open makes the file only when its directory scan ends without the name (FR_NO_FILE):
+    // a name that is there gives FR_EXIST, a read error fails the open, and nothing is truncated.
+    // Arduino's File API can't say why an open failed and its close() reports nothing, so this
+    // goes through the VFS directly, as list() does, and checks every write and the close (FatFs's
+    // final sync). The buffer comes first: a failed allocation must not leave an empty file.
+    Created create(const char *p, ByteSource &src, uint32_t len) override {
+        const char *mount = present() ? SDM.mountpoint() : nullptr;
+        if (!mount) return Created::Refused;
+        char path[kPathMax + 16];
+        const int n = std::snprintf(path, sizeof path, "%s%s", mount, p);
+        if (n <= 0 || size_t(n) >= sizeof path) return Created::Refused;
         std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[kSector]);
-        bool ok = buf != nullptr;
+        if (!buf) return Created::Refused;
+        const int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (fd < 0) return Created::Refused; // EEXIST, or an error: either way not ours
+        bool ok = true;
         for (uint32_t done = 0; ok && done < len;) {
-            size_t n = len - done < kSector ? len - done : kSector;
-            ok = src.get(buf.get(), n) && f.write(buf.get(), n) == n;
-            done += uint32_t(n);
+            const size_t chunk = len - done < kSector ? len - done : kSector;
+            ok = src.get(buf.get(), chunk) && ::write(fd, buf.get(), chunk) == ssize_t(chunk);
+            done += uint32_t(chunk);
         }
-        f.flush();
-        f.close();
-        return ok;
+        ok = ::close(fd) == 0 && ok;
+        return ok ? Created::Written : Created::Partial;
     }
     bool remove(const char *p) override { return present() && SDM.remove(p); }
     bool makeDirs(const char *p) override {
