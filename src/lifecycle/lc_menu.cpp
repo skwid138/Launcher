@@ -10,7 +10,6 @@
 #include "lc_device.h"
 #include "lc_guard.h"
 #include <SD.h>
-#include <esp_sleep.h>
 #include <globals.h>
 #include <vector>
 
@@ -52,20 +51,13 @@ std::vector<uint32_t> copies(const char *app) {
     return out;
 }
 
-// The durability barrier needs Launcher to run again in a new boot. esp_restart() would boot
-// otadata's app (the resident, while the guest is disabled), so use a deep-sleep timer wake,
-// which the keyboot sends to Launcher unless DDLB or a Launcher key is configured; otherwise the
-// owner power-cycles the device. Whether either removes the card's power is unknown.
-void rebootToLauncher() {
-    if (!DDLB && LauncherOnKey <= 0) {
-        displayRedStripe("Restarting to check the copy");
-        launcherDelayMs(800);
-        SDM.end();
-        esp_sleep_enable_timer_wakeup(500 * 1000);
-        esp_deep_sleep_start();
-    }
-    displayError("Unplug USB, switch off, then on", true);
-}
+// The durability barrier is a full power cycle with USB unplugged, done by the owner: nothing
+// shows that a software reset or a deep-sleep wake (which leave the card powered) makes its writes
+// durable, so this triggers neither and the engine passes the barrier only in a boot that began
+// from power-on. After it the pending switch comes up before anything boots (lcBootNeedsOwner),
+// and "Resume" checks the copy again from the record. Until then any number of other reboots,
+// or choosing Resume again now, only shows this again; Abort stays available.
+void askForPowerCycle() { displayError(statusText(Status::NeedsReboot), true); }
 
 // Launcher's own registry names the slot's tile; after a switch it would still show the previous
 // app's name and backup links. Rewrite it from the record (Launcher's NVS, not lifecycle state).
@@ -91,7 +83,7 @@ void report(Status s) {
         syncRegistry();
         displayMsg("Done", true);
     } else if (s == Status::NeedsReboot) {
-        rebootToLauncher();
+        askForPowerCycle();
     } else {
         displayError(statusText(s), true);
     }
