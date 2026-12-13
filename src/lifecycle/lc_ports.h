@@ -55,7 +55,7 @@ public:
 };
 
 // The SD card, as far as the lifecycle needs it. Paths are absolute ("/lc/...").
-// What these calls establish is limited: write() returning true means the card accepted the
+// What these calls establish is limited: create() returning Written means the card accepted the
 // bytes and the file was closed, not that they survive a power cut. A later read() in another
 // boot session is the only durability evidence the engine uses (the barrier).
 class Storage {
@@ -64,11 +64,22 @@ public:
     virtual bool present() = 0;
     // Free bytes, or -1 when unknown.
     virtual int64_t freeBytes() = 0;
+    // Not evidence that a file is absent: on the device an I/O error reads as "absent" too.
     virtual bool exists(const char *path) = 0;
     // Streams the whole file to `sink`; `size` receives the file size. False on any error.
     virtual bool read(const char *path, ByteSink &sink, uint32_t &size) = 0;
-    // Creates or truncates `path` and writes `len` bytes from `src`, then closes it.
-    virtual bool write(const char *path, ByteSource &src, uint32_t len) = 0;
+    // What create() did.
+    enum class Created : uint8_t {
+        Written, // made the file (no entry of that name was there), wrote every byte and closed it
+        Partial, // made the file, but a write or the close failed: the file is this call's own
+        Refused, // made nothing it can vouch for: an entry of that name is there, or the create
+                 // itself failed (an entry may then be there or not). Not the caller's to remove.
+    };
+    // Exclusive creation, as open(O_CREAT | O_EXCL): makes `path` only when its directory holds no
+    // entry of that name (FAT compares names ignoring case), writes `len` bytes from `src` and
+    // closes it. Never truncates or writes into a file that is there, whatever exists() or a
+    // listing said; there is no call that does.
+    virtual Created create(const char *path, ByteSource &src, uint32_t len) = 0;
     virtual bool remove(const char *path) = 0;
     virtual bool makeDirs(const char *path) = 0;
     // Calls visit(name) for every entry name (not path) in `dir`; false if `dir` can't be read.

@@ -653,6 +653,7 @@ static const std::string kRecordCopyDigest =
     "f8e1081d3fe209a52d7f857b8b5b992f2fad94feb0601faa25f455fd30a9a3aa";
 #include "test_lifecycle_prune.inc"
 #include "test_lifecycle_review.inc"
+#include "test_lifecycle_generations.inc"
 
 int main() {
     struct {
@@ -670,7 +671,7 @@ int main() {
         T(test_manifest_parses_and_admits),
         T(test_manifest_refusals),
         T(test_app_ids_follow_the_lab_manifest_rule),
-        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS
+        LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS LC_GENERATION_TESTS
 #undef T
     };
     int failed = 0;

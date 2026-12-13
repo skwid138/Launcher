@@ -2,9 +2,10 @@
 //
 // Every step of the scenario is run with a cut before each flash erase/program and each SD
 // mutation, with and without SD-REVERT of the session's writes, then recovered by resume() or,
-// where allowed, abort(). After every cut, before any recovery, INV1 and INV2 must hold; after
-// recovery the step must complete as the owner asked. A seeded subset injects up to three cuts
-// per step across the whole scenario.
+// where allowed, abort(). After every cut, before any recovery, INV1 and INV2 must hold and every
+// saved file the step began with must be unchanged; after recovery the step must complete as the
+// owner asked, those files still unchanged. A seeded subset injects up to three cuts per step
+// across the whole scenario.
 
 struct Step {
     const char *name;
@@ -13,6 +14,29 @@ struct Step {
     std::function<std::vector<uint8_t>(World &)> expected; // the target's data afterwards
     std::function<void(World &)> after;                    // the guest runs (no faults)
 };
+
+using Files = std::map<std::string, std::vector<uint8_t>>;
+
+// Every file under /lc/state/ now.
+static Files stateFiles(const World &w) {
+    Files out;
+    for (const auto &kv : w.sd.files)
+        if (kv.first.compare(0, 10, "/lc/state/") == 0) out.insert(kv);
+    return out;
+}
+
+// Every file in `before` is still on the card, byte for byte: no step writes over or removes a
+// saved copy (only prune removes, and only what the owner confirmed).
+static bool allKept(const World &w, const Files &before, std::string *which = nullptr) {
+    for (const auto &kv : before) {
+        auto it = w.sd.files.find(kv.first);
+        if (it == w.sd.files.end() || it->second != kv.second) {
+            if (which) *which = kv.first;
+            return false;
+        }
+    }
+    return true;
+}
 
 static uint32_t oldestGen(World &w, const char *app) {
     Library lib(w.sd, w.hasher);
@@ -186,6 +210,7 @@ static void test_every_single_cut_in_the_milestone_keeps_data_and_recovers() {
     long total = 0;
     for (size_t i = 0; i < steps.size(); ++i) {
         const World base = worldBefore(i);
+        const Files saved = stateFiles(base);
         for (long k = 0;; ++k) {
             bool anyCut = false;
             for (int variant = 0; variant < 4; ++variant) {
@@ -206,10 +231,12 @@ static void test_every_single_cut_in_the_milestone_keeps_data_and_recovers() {
                 anyCut = true;
                 ++total;
                 w.reboot(revert);
-                std::string why;
+                std::string why, which;
                 bool ok = stepInvariants(w, steps[i], want, keep, why) &&
+                          (allKept(w, saved, &which) || (why = "a saved file changed: " + which, false)) &&
                           recoverAndFinish(w, steps[i], want, tryAbort, why) &&
-                          stepInvariants(w, steps[i], want, keep, why);
+                          stepInvariants(w, steps[i], want, keep, why) &&
+                          (allKept(w, saved, &which) || (why = "a saved file changed: " + which, false));
                 if (!ok) {
                     CHECK(!"invariant or recovery failed");
                     std::fprintf(

@@ -71,6 +71,7 @@ public:
     // Every generation number with a sidecar file, ascending (not verified).
     bool listGenerations(const char *app, std::vector<uint32_t> &out);
     // The highest number among `app`'s files (copies and sidecars, verified or not); 0 if none.
+    // False when the directory can't be listed, also when it isn't there.
     bool highestNumber(const char *app, uint32_t &top);
     // Numbers of copies without a sidecar (failed attempts: never generations), ascending.
     bool unfinishedCopies(const char *app, std::vector<uint32_t> &out);
@@ -80,9 +81,11 @@ public:
     Status readGeneration(const char *app, uint32_t gen, ByteSink &sink, uint32_t &size);
 
     // Writes a new generation from `src` (data.size bytes whose SHA-256 is `sha`), reads the file
-    // back and checks it, then writes and checks the sidecar. Refuses a number that already has a
-    // file of either kind: a copy is never written over. Any failure leaves no sidecar, and the
-    // file it wrote is removed.
+    // back and checks it, then writes and checks the sidecar. Goes ahead only when a complete
+    // listing shows neither of the number's files (a failed listing refuses it), and creates both
+    // exclusively (Storage::create), so a file already there is never written over. On failure it
+    // removes only files it created itself, the sidecar first and the copy once the sidecar is
+    // gone; a file whose create was refused or uncertain is left alone.
     Status writeGeneration(
         const char *app, uint32_t gen, const Format &format, const Region &data, ByteSource &src,
         const Digest &sha, uint32_t session
