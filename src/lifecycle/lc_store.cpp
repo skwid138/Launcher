@@ -306,6 +306,14 @@ Status Library::verifyGeneration(const char *app, uint32_t gen, const Region &da
 }
 
 namespace {
+// Names compared as FAT compares them: ignoring (ASCII) case. FatFs opens, creates and removes a
+// file whatever case its name is given in, so every reading of the card's names folds case too.
+bool sameName(const char *a, const char *b) {
+    for (; *a && *b; ++a, ++b)
+        if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
+    return *a == *b;
+}
+
 // Calls fn(number, isJson) for every "<8 hex>.bin" / "<8 hex>.json" name in a directory.
 template <typename F> struct NumberVisitor : Storage::NameVisitor {
     F fn;
@@ -314,12 +322,12 @@ template <typename F> struct NumberVisitor : Storage::NameVisitor {
         const char *slash = std::strrchr(name, '/');
         const char *base = slash ? slash + 1 : name;
         const size_t n = std::strlen(base);
-        const bool json = n == 13 && std::strcmp(base + 8, ".json") == 0;
-        const bool bin = n == 12 && std::strcmp(base + 8, ".bin") == 0;
+        const bool json = n == 13 && sameName(base + 8, ".json");
+        const bool bin = n == 12 && sameName(base + 8, ".bin");
         if (!json && !bin) return;
         uint32_t v = 0;
         for (int i = 0; i < 8; ++i) {
-            char c = base[i];
+            char c = char(std::tolower((unsigned char)base[i]));
             int x = (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
             if (x < 0) return;
             v = v * 16 + uint32_t(x);
@@ -459,16 +467,11 @@ bool Library::filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &co
         const char *side, *bin;
         bool &hasSide, &hasBin;
         Match(const char *s, const char *b, bool &hs, bool &hb) : side(s), bin(b), hasSide(hs), hasBin(hb) {}
-        static bool same(const char *a, const char *b) {
-            for (; *a && *b; ++a, ++b)
-                if (std::tolower((unsigned char)*a) != std::tolower((unsigned char)*b)) return false;
-            return *a == *b;
-        }
         void visit(const char *name) override {
             const char *slash = std::strrchr(name, '/');
             const char *base = slash ? slash + 1 : name;
-            hasSide = hasSide || same(base, side);
-            hasBin = hasBin || same(base, bin);
+            hasSide = hasSide || sameName(base, side);
+            hasBin = hasBin || sameName(base, bin);
         }
     } match(sideName, binName, sidecar, copy);
     return sd_.list(dir, match);

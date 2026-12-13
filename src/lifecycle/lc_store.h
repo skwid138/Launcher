@@ -70,8 +70,8 @@ public:
     Status readSidecar(const char *app, uint32_t gen, const Region &data, Generation &out);
     // Every generation number with a sidecar file, ascending (not verified).
     bool listGenerations(const char *app, std::vector<uint32_t> &out);
-    // The highest number among `app`'s files (copies and sidecars, verified or not); 0 if none.
-    // False when the directory can't be listed, also when it isn't there.
+    // The highest number among `app`'s files (copies and sidecars, verified or not, names in any
+    // case); 0 if none. False when the directory can't be listed, also when it isn't there.
     bool highestNumber(const char *app, uint32_t &top);
     // Numbers of copies without a sidecar (failed attempts: never generations), ascending.
     bool unfinishedCopies(const char *app, std::vector<uint32_t> &out);
