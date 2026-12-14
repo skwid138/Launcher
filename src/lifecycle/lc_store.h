@@ -1,0 +1,115 @@
+// Managed fixed-slot lifecycle: the SD library (packages) and saved data generations.
+//
+//   /lc/pkg/<app id>/manifest.json   package manifest: stable app id, image digest, data shape,
+//                                    state format, admission flags
+//   /lc/pkg/<app id>/<image file>    the app image the manifest pins
+//   /lc/state/<app id>/<gen>.bin     a raw copy of the managed data slot (gen: 8 hex digits)
+//   /lc/state/<app id>/<gen>.json    its sidecar; a generation exists only when both verify
+//
+// The app id is the identity; file names, versions and display names are not. Copies are
+// plaintext: use them only for state whose exposure on the card is acceptable.
+#ifndef LAUNCHER_LC_STORE_H
+#define LAUNCHER_LC_STORE_H
+
+#include "lc_layout.h"
+#include "lc_ports.h"
+#include <vector>
+
+namespace lc {
+
+struct Manifest {
+    AppId app;
+    char name[33];
+    char imageFile[65];
+    uint32_t imageSize;
+    Digest imageSha;
+    char dataLabel[17];
+    uint8_t dataSubtype;
+    uint32_t dataSize;
+    char dataFs[9]; // "littlefs", "spiffs" or "fat"
+    Format format;  // the state format; generations restore only into the same format
+    // Admission (all required in the file). The first increment admits only guests whose
+    // persistent state is in their data partition and that never write flash outside it.
+    bool fsOnly;
+    bool nvsState;
+    bool rawFlash;
+    bool selfUpdate;
+};
+
+struct Generation {
+    uint32_t gen;
+    Digest sha;
+    uint32_t size;
+    uint32_t session; // boot session it was written in
+    Format format;
+};
+
+// Parses and validates a manifest; `app` must match its app_id. Unknown keys are refused.
+Status parseManifest(const char *json, size_t len, const char *app, Manifest &out);
+bool admitted(const Manifest &m);
+// The package's data requirements match the managed data slot exactly.
+bool dataShapeMatches(const Manifest &m, const Region &data);
+
+bool hexToDigest(const char *hex, Digest &out);
+void digestToHex(const Digest &d, char out[65]);
+
+class Library {
+public:
+    Library(Storage &sd, Hasher &sha) : sd_(sd), sha_(sha) {}
+
+    Status loadManifest(const char *app, Manifest &out);
+    // Streams the image file: its size and SHA-256 must match the manifest.
+    Status verifyImageFile(const Manifest &m);
+    // Streams the image file to `sink` (no checks; the caller verifies what it wrote).
+    Status readImage(const Manifest &m, ByteSink &sink);
+
+    // A generation verifies when its sidecar parses, names `app`, the data slot's shape and a
+    // known format, and its file has the sidecar's size and SHA-256 (read in full).
+    Status verifyGeneration(const char *app, uint32_t gen, const Region &data, Generation &out);
+    // The sidecar's checks alone (its copy file is not read).
+    Status readSidecar(const char *app, uint32_t gen, const Region &data, Generation &out);
+    // Every generation number with a sidecar file, ascending (not verified).
+    bool listGenerations(const char *app, std::vector<uint32_t> &out);
+    // The highest number among `app`'s files (copies and sidecars, verified or not, names in any
+    // case); 0 if none. False when the directory can't be listed, also when it isn't there.
+    bool highestNumber(const char *app, uint32_t &top);
+    // Numbers of copies without a sidecar (failed attempts: never generations), ascending.
+    bool unfinishedCopies(const char *app, std::vector<uint32_t> &out);
+    // The size of copy `gen`'s file, by reading it in full.
+    bool copySize(const char *app, uint32_t gen, uint32_t &size);
+    // Streams generation `gen`'s file to `sink` (no checks).
+    Status readGeneration(const char *app, uint32_t gen, ByteSink &sink, uint32_t &size);
+
+    // Writes a new generation from `src` (data.size bytes whose SHA-256 is `sha`), reads the file
+    // back and checks it, then writes and checks the sidecar. Goes ahead only when a complete
+    // listing shows neither of the number's files (a failed listing refuses it), and creates both
+    // exclusively (Storage::create), so a file already there is never written over. On failure it
+    // removes only files it created itself, the sidecar first and the copy once the sidecar is
+    // gone; a file whose create was refused or uncertain is left alone.
+    Status writeGeneration(
+        const char *app, uint32_t gen, const Format &format, const Region &data, ByteSource &src,
+        const Digest &sha, uint32_t session
+    );
+    // Removes the sidecar, then the copy, each only once a complete listing shows the step before
+    // it done. True only when a listing afterwards shows neither file. `sidecarGone`, if given, is
+    // set when the sidecar's removal was reported done and a listing then showed it gone (or there
+    // was none): only then is a copy left behind known to have lost its sidecar.
+    bool removeGeneration(const char *app, uint32_t gen, bool *sidecarGone = nullptr);
+    // Which of `gen`'s two files a complete listing of the app's directory shows (names compared
+    // ignoring case, as FAT does). False when the listing fails: nothing is known then.
+    bool filesOnCard(const char *app, uint32_t gen, bool &sidecar, bool &copy);
+
+    static void genPath(char *out, const char *app, uint32_t gen, const char *ext);
+
+private:
+    Status gone(Status s);
+    Status dropFile(const char *path);
+    Status readSmall(const char *path, char *buf, size_t cap, size_t &len);
+    Status hashFile(const char *path, Digest &d, uint32_t &size);
+    Storage &sd_;
+    Hasher &sha_;
+};
+
+} // namespace lc
+
+#endif
