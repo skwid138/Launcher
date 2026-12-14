@@ -5,6 +5,7 @@
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
 #include "install_shared.h"
+#include "lifecycle/lc_guard.h"
 #include "nvs_helpers.h"
 #include "partition_install_layout.h"
 #include "partition_table_model.h"
@@ -420,6 +421,10 @@ static void handlePartitionCommand(const std::vector<String> &tokens) {
 }
 
 static void handleFlashCommand(const String &name, uint32_t size, bool overwrite) {
+    if (!lcAllowInstall("serial flash")) {
+        launcherConsolePrintln("ERR " LC_REFUSED_LAYOUT);
+        return;
+    }
     if (size == 0) {
         launcherConsolePrintln("ERR invalid size");
         return;

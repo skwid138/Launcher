@@ -7,6 +7,7 @@
 #include "idf/idf_wifi.h"
 #include "idf/launcher_platform.h"
 #include "install_shared.h"
+#include "lifecycle/lc_guard.h"
 #include "littlefs_patch.h"
 #include "mykeyboard.h"
 #include "partition_install_layout.h"
@@ -844,6 +845,10 @@ static String resolveDataPartitionSource(JsonObject part, JsonObject sources) {
 }
 
 void installFirmwareFromManifest(const String &fid, const String &version, String installedName) {
+    if (!lcAllowInstall("ota install")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return;
+    }
     JsonDocument detail(launcherJsonAllocator());
     String serverUrl =
         "https://api.launcherhub.net/firmwares?fid=" + fid + "&version=" + encodeQueryValue(version);
@@ -997,6 +1002,7 @@ void saveDownloadedFirmware(const String &folder, const String &fid, const Strin
     if (obj.isNull()) obj = arr.add<JsonObject>();
     obj[fid] = version;
 
+    if (!lcAllowSdPathChange(path.c_str(), "download index")) return;
     f = SDM.open(path, FILE_WRITE);
     if (f) {
         serializeJson(dwnDoc, f);
@@ -1345,6 +1351,10 @@ static bool __attribute__((noinline)) downloadSplitFirmware(
     const uint32_t blOffset = launcherBootloaderFlashOffset();
     const uint32_t partOffset = LAUNCHER_PARTITION_TABLE_OFFSET; // 0x8000
 
+    if (!lcAllowSdPathChange(filePath.c_str(), "download")) {
+        displayError(LC_REFUSED_STATE);
+        return false;
+    }
     File file = SDM.open(filePath, FILE_WRITE);
     if (!file) {
         displayError("Fail creating file.");
@@ -1460,6 +1470,10 @@ void downloadFirmware(
 
     File file;
 retry:
+    if (!lcAllowSdPathChange(filePath.c_str(), "download")) {
+        displayError(LC_REFUSED_STATE);
+        return;
+    }
     file = SDM.open(filePath, FILE_WRITE);
     if (!file) {
         launcherConsolePrintf("Download: Couldn't create file %s", filePath.c_str());
@@ -1511,6 +1525,10 @@ retry:
 ** Description:   installs External Firmware using OTA grabbing file information from url
 ***************************************************************************************/
 bool installExtFirmware(const String &url) {
+    if (!lcAllowInstall("ota install")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return false;
+    }
     size_t file_size;
     bool nb = 1;
     std::vector<LauncherInstallDataPartition> dataPartitions;
@@ -1631,6 +1649,10 @@ void installFirmware(
 ** Description:   install FAT partition OverTheAir
 ***************************************************************************************/
 bool installFAT_OTA(String file, uint32_t offset, uint32_t size, const char *label) {
+    if (!lcAllowInstall("ota install")) {
+        displayError(LC_REFUSED_LAYOUT);
+        return false;
+    }
     prog_handler = 1; // review
 
     tft->fillRect(7, 40, tftWidth - 14, 88, BGCOLOR); // Erase the information below the firmware name

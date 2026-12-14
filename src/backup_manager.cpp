@@ -1,6 +1,7 @@
 #include "backup_manager.h"
 #include "display.h"
 #include "idf/launcher_platform.h"
+#include "lifecycle/lc_guard.h"
 #include "littlefs_patch.h"
 #include "partition_table_model.h"
 #include "ram_profile.h"
@@ -419,6 +420,8 @@ String backupPartition(const String &appNum, const char *partitionLabel, const c
     uint32_t flashOffset = 0;
     uint32_t regionSize = 0;
     if (!resolveDataRegion(partitionLabel, flashOffset, regionSize)) return backupFail(partitionLabel);
+    // A managed data slot is saved by the lifecycle, under its recorded owner (skwid138/cardputer-lab#77).
+    if (!lcAllowBackupRead(flashOffset, regionSize, "backup")) return backupFail(partitionLabel);
 
     File outFile = SDM.open(outPath, FILE_WRITE);
     if (!outFile) return backupFail(partitionLabel);
@@ -547,6 +550,11 @@ bool restorePartitionFromBackup(const char *partitionLabel, const char *backupFi
         return restoreFail(partitionLabel);
     }
 
+    if (!lcAllowRangeWrite(part->address, part->size, "restore")) {
+        inFile.close();
+        return restoreFail(partitionLabel);
+    }
+
     const bool truncated = fileSize > part->size;
     if (truncated) fileSize = part->size;
 
@@ -607,6 +615,11 @@ bool restorePartitionFromBackupDirect(
 
     size_t fileSize = inFile.size();
     if (fileSize == 0) {
+        inFile.close();
+        return restoreFail(partitionLabel);
+    }
+
+    if (!lcAllowRangeWrite(flashOffset, flashSize, "restore")) {
         inFile.close();
         return restoreFail(partitionLabel);
     }

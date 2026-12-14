@@ -1,6 +1,7 @@
 #include "littlefs_patch.h"
 
 #include "idf/launcher_platform.h"
+#include "lifecycle/lc_guard.h"
 
 #include <Arduino.h>
 #include <algorithm>
@@ -198,6 +199,10 @@ bool launcherPatchReducedLittlefsSuperblocks(
 
     if (!modified) return true;
 
+    if (!lcAllowRangeWrite(address, rewriteSize, "littlefs patch")) {
+        setError(error, LC_REFUSED_LAYOUT);
+        return false;
+    }
     if (esp_flash_erase_region(nullptr, address, rewriteSize) != ESP_OK) {
         setError(error, "Could not erase patched littlefs sectors");
         return false;
