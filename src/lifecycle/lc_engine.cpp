@@ -941,7 +941,10 @@ bool Engine::launchAllowed() {
 const char *statusText(Status s) {
     switch (s) {
         case Status::Ok: return "Done";
-        case Status::NeedsReboot: return "Power off, unplug USB, power on";
+        // A quick off and on can give the chip a power-on reset while the card, with its own
+        // capacitance and reset level, keeps power. The wait is an estimate meant to cover that,
+        // not a measured figure.
+        case Status::NeedsReboot: return "Power off, unplug USB, wait 10 seconds, power on";
         case Status::LayoutMismatch: return "Layout mismatch";
         case Status::RecordBlank: return "Not set up";
         case Status::RecordCorrupt: return "Record corrupt";
