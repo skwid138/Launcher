@@ -14,9 +14,12 @@ String launcherInstallNextAppLabel(
     const char *emptyFallback = nullptr
 );
 
+// `update`: the install replaced the app under the same label ("Update <app>"), which keeps
+// that app's BLE bonds; any other install starts the app without bonds.
 void launcherSaveInstalledAppMetadata(
     const LauncherPartitionTable &table, const LauncherPartitionEntry &appEntry, const String &sourceName,
-    const String &preferredName, const std::vector<String> &fatLabels, const String &spiffsLabel = ""
+    const String &preferredName, const std::vector<String> &fatLabels, const String &spiffsLabel = "",
+    bool update = false
 );
 
 // backupData.json entry of a previous install of `sourceName`, or of the app an "Update"

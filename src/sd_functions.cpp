@@ -811,7 +811,13 @@ static bool installFromSdDynamic(
             else registeredSpiffsLabel = dp.label;
         }
         launcherSaveInstalledAppMetadata(
-            table, appEntry, path, installedAppNameFromPath(path), fatLabels, registeredSpiffsLabel
+            table,
+            appEntry,
+            path,
+            installedAppNameFromPath(path),
+            fatLabels,
+            registeredSpiffsLabel,
+            !updateLabel.isEmpty()
         );
         saveIntoNVS();
         launcherRegisterInstalledBackup(path, installedAppNameFromPath(path), oldAppNum, dataPartitions);

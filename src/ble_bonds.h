@@ -24,6 +24,16 @@
 // if NVS refused a step, in which case some bonds may have to be paired again.
 bool launcherBleBondsSwitchTo(const char *label);
 
+// For an app just installed (not an update): drops whatever is kept under `label`, then
+// switches to it. Install labels come from the app's name, so a deleted app's label can be
+// reused by the next install, and the deleted firmware's records (live, or in its stash)
+// would otherwise pass for the new app's own. Returns false if NVS refused a step.
+bool launcherBleBondsSwitchToNewInstall(const char *label);
+
+// Drops the records kept for `label`: its stash, and the live store when `label` owns it.
+// Returns false if NVS refused a step.
+bool launcherBleBondsForget(const char *label);
+
 // Wipes the live bond store and every stashed snapshot. All devices must be paired
 // again afterwards.
 bool launcherBleBondsEraseAll();
