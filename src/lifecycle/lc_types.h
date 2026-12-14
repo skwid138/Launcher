@@ -50,7 +50,7 @@ bool validFormat(const char *f);
 
 enum class Status : uint8_t {
     Ok,
-    NeedsReboot, // the durability barrier: reboot, then resume
+    NeedsReboot, // the durability barrier: a power cycle (off with USB unplugged, then on), then resume
     // Refusals before any write
     LayoutMismatch,
     RecordBlank,

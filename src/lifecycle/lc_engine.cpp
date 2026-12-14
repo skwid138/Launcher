@@ -642,7 +642,7 @@ Status Engine::captured() {
     s = lib_.verifyGeneration(rec_.data.owner.s, rec_.op.capture.gen, layout_.data, g);
     if (s == Status::NoSd) return s;
     if (s == Status::Ok && g.sha == rec_.op.capture.sha && live == rec_.op.capture.sha) return toWriting();
-    // The copy didn't survive the reboot, or the source changed (the outgoing app ran after an
+    // The copy didn't survive the power cycle, or the source changed (the outgoing app ran after an
     // interrupted abort): capture again, under a new number.
     rec_.op.phase = Phase::Leaving;
     rec_.op.capture.gen = 0;
