@@ -50,7 +50,7 @@ bool validFormat(const char *f);
 
 enum class Status : uint8_t {
     Ok,
-    NeedsReboot, // the durability barrier: reboot, then resume
+    NeedsReboot, // the durability barrier: a power cycle (off with USB unplugged, then on), then resume
     // Refusals before any write
     LayoutMismatch,
     RecordBlank,
@@ -72,6 +72,7 @@ enum class Status : uint8_t {
     GenerationCorrupt,
     StateIncompatible,
     SdFull,
+    GenerationsExhausted, // no number left: the card holds fffffffe or ffffffff, or the counter is at its top
     NotAllowedInPhase,
     BadRequest,
     ImageNotRecognised,
