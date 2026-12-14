@@ -242,6 +242,108 @@ static void test_an_uncertain_create_leaves_the_name_alone() {
     }
 }
 
+// The record's counter holds the next generation number. 0 means "no capture", and issuing
+// ffffffff would wrap the counter to 0, so no number is left above a card file numbered fffffffe
+// or ffffffff (in any case: FAT matches names ignoring case). A save and a switch away then refuse
+// before writing anything, also at every resume, and the record keeps its counter (in memory too:
+// the device keeps one engine for the whole boot). Abort works, and once the file is gone both go
+// ahead under the record's own next number.
+static void test_a_number_at_the_top_of_the_card_refuses_before_writing() {
+    const char *const names[] = {"ffffffff.bin", "FFFFFFFF.BIN", "FFFFFFFF.JSON", "fffffffe.bin"};
+    for (const char *name : names) {
+        for (int resolve = 0; resolve < 2; ++resolve) { // abort, then save; or resume the switch
+            World w;
+            adopt(w, "alpha");
+            saveNow(w);
+            w.run("alpha", 2);
+            const std::string planted = std::string("/lc/state/alpha/") + name;
+            w.sd.files[planted] = {};
+            w.sd.settle();
+            Files before = stateFiles(w);
+            const GenRef mark = markOf(w, "alpha");
+            const uint32_t next = recordOf(w).nextGen;
+            int sdWrites = 0, flashWrites = 0;
+            w.sd.onWrite = [&](const std::string &) { ++sdWrites; };
+            w.flash.onWrite = [&](uint32_t, size_t) { ++flashWrites; };
+            {
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+                e.load();
+                uint32_t gen = 0;
+                CHECK(e.save(gen) == Status::GenerationsExhausted && gen == 0);
+                CHECK(e.record().nextGen == next);
+            }
+            CHECK_EQ(sdWrites, 0);
+            CHECK_EQ(flashWrites, 0);
+            w.flash.onWrite = nullptr;
+            CHECK(stateFiles(w) == before && sameMark(markOf(w, "alpha"), mark));
+            // A switch away needs a copy of version 2 first.
+            CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::GenerationsExhausted);
+            CHECK(resumeNow(w) == Status::GenerationsExhausted);
+            CHECK_EQ(sdWrites, 0);
+            CHECK(stateFiles(w) == before && recordOf(w).nextGen == next);
+            CHECK(w.data() == w.latest["alpha"]);
+            w.sd.onWrite = nullptr;
+            w.sd.files.erase(planted);
+            before.erase(planted);
+            if (!resolve) {
+                {
+                    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+                    e.load();
+                    CHECK(e.abort() == Status::Ok);
+                }
+                CHECK(launchable(w) && w.slotApp() == "alpha" && w.data() == w.latest["alpha"]);
+                const uint32_t g = saveNow(w);
+                CHECK(g == next && verifiedCopyIs(w, "alpha", g, w.latest["alpha"]));
+            } else {
+                const std::vector<uint8_t> alphaV2 = w.latest["alpha"];
+                CHECK(resumeNow(w) == Status::NeedsReboot);
+                w.reboot();
+                CHECK(resumeNow(w) == Status::Ok && w.slotApp() == "bravo");
+                CHECK(verifiedCopyIs(w, "alpha", next, alphaV2) && markOf(w, "alpha").gen == next);
+            }
+            CHECK(allKept(w, before));
+        }
+    }
+}
+
+// The last number the counter can issue is fffffffe. A card file numbered fffffffd moves the
+// counter there: the next save takes fffffffe, and every later save or switch away refuses before
+// writing, also once that file is gone, as a number once issued is never issued again.
+static void test_the_generation_counter_never_wraps() {
+    World w;
+    adopt(w, "alpha");
+    w.run("alpha", 2);
+    const std::string planted = "/lc/state/alpha/fffffffd.bin";
+    w.sd.makeDirs("/lc/state/alpha");
+    w.sd.files[planted] = {};
+    w.sd.settle();
+    CHECK(saveNow(w) == 0xFFFFFFFEu);
+    CHECK(recordOf(w).nextGen == 0xFFFFFFFFu);
+    w.sd.files.erase(planted);
+    w.run("alpha", 3);
+    const Files before = stateFiles(w);
+    const GenRef mark = markOf(w, "alpha");
+    int sdWrites = 0;
+    w.sd.onWrite = [&](const std::string &) { ++sdWrites; };
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        uint32_t gen = 0;
+        CHECK(e.save(gen) == Status::GenerationsExhausted && gen == 0);
+        CHECK(e.record().nextGen == 0xFFFFFFFFu);
+    }
+    CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::GenerationsExhausted);
+    CHECK_EQ(sdWrites, 0);
+    CHECK(stateFiles(w) == before && sameMark(markOf(w, "alpha"), mark));
+    CHECK(recordOf(w).nextGen == 0xFFFFFFFFu && w.data() == w.latest["alpha"]);
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        CHECK(e.abort() == Status::Ok);
+    }
+    CHECK(launchable(w) && w.slotApp() == "alpha");
+}
+
 // ---------------------------------------------------------------- fault search
 
 // Every fault while saving, with saved copies already on the card (the latest among them):
@@ -381,4 +483,6 @@ static void test_every_fault_while_saving_keeps_every_saved_copy() {
         T(test_an_undone_save_never_leaves_a_sidecar_without_its_copy),                                      \
         T(test_a_stale_number_with_failing_queries_never_overwrites_a_copy),                                 \
         T(test_an_uncertain_create_leaves_the_name_alone),                                                   \
+        T(test_a_number_at_the_top_of_the_card_refuses_before_writing),                                      \
+        T(test_the_generation_counter_never_wraps),                                                          \
         T(test_every_fault_while_saving_keeps_every_saved_copy),

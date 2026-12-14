@@ -72,6 +72,7 @@ enum class Status : uint8_t {
     GenerationCorrupt,
     StateIncompatible,
     SdFull,
+    GenerationsExhausted, // no number left: the card holds fffffffe or ffffffff, or the counter is at its top
     NotAllowedInPhase,
     BadRequest,
     ImageNotRecognised,

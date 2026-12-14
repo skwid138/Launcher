@@ -200,17 +200,20 @@ void Engine::setLatest(const AppId &app, const GenRef &gen) {
     slot->gen = gen;
 }
 
-// Generation numbers come from the record, but a card can hold numbers this record never issued
-// (a record restored from an older flash image, a second device sharing the card): start above
-// every number already on the card, so no copy is ever written over.
 // The owner's barrier is a full power cycle (USB unplugged): what was written in an earlier boot
 // is taken as durable only in a boot that began from power-on, which came after those writes.
 bool Engine::barrierPassed(uint32_t writtenIn) const { return writtenIn != session_ && afterPowerOn_; }
 
+// Generation numbers come from the record, but a card can hold numbers this record never issued
+// (a record restored from an older flash image, a second device sharing the card): start above
+// every number already on the card, so no copy is ever written over.
+// Returns 0 when no number is left, touching nothing: above a card file numbered ffffffff the
+// count wraps to 0 ("no capture"), and issuing ffffffff would wrap the record's counter to 0.
 uint32_t Engine::reserveGeneration(const char *app) {
     uint32_t n = rec_.nextGen ? rec_.nextGen : 1;
     uint32_t top = 0;
     if (lib_.highestNumber(app, top) && top >= n) n = top + 1;
+    if (n == 0 || n == UINT32_MAX) return 0;
     rec_.nextGen = n + 1;
     return n;
 }
@@ -480,6 +483,7 @@ Status Engine::save(uint32_t &gen) {
     }
     if (!roomForCopy()) return Status::SdFull;
     const uint32_t n = reserveGeneration(rec_.data.owner.s);
+    if (!n) return Status::GenerationsExhausted;
     if (!commit()) return Status::RecordWriteFailed;
     FlashReader src(flash_, layout_.data.offset);
     s = lib_.writeGeneration(rec_.data.owner.s, n, rec_.data.format, layout_.data, src, live, session_);
@@ -610,7 +614,9 @@ Status Engine::leaving() {
     if (!sd_.present()) return Status::NoSd;
     if (!roomForCopy()) return Status::SdFull;
     // A fresh generation number for every attempt: a number once used is never rewritten.
-    rec_.op.capture.gen = reserveGeneration(rec_.data.owner.s);
+    const uint32_t n = reserveGeneration(rec_.data.owner.s);
+    if (!n) return Status::GenerationsExhausted;
+    rec_.op.capture.gen = n;
     rec_.op.capture.sha = live;
     if (!commit()) return Status::RecordWriteFailed;
     FlashReader src(flash_, layout_.data.offset);
@@ -956,6 +962,7 @@ const char *statusText(Status s) {
         case Status::GenerationCorrupt: return "Saved state corrupt";
         case Status::StateIncompatible: return "State incompatible";
         case Status::SdFull: return "SD card full";
+        case Status::GenerationsExhausted: return "Saved-state numbers used up";
         case Status::NotAllowedInPhase: return "Not allowed now";
         case Status::BadRequest: return "Bad request";
         case Status::ImageNotRecognised: return "Image not recognised";
