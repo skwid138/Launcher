@@ -51,12 +51,13 @@ std::vector<uint32_t> copies(const char *app) {
     return out;
 }
 
-// The durability barrier is a full power cycle with USB unplugged, done by the owner: nothing
-// shows that a software reset or a deep-sleep wake (which leave the card powered) makes its writes
-// durable, so this triggers neither and the engine passes the barrier only in a boot that began
-// from power-on. After it the pending switch comes up before anything boots (lcBootNeedsOwner),
-// and "Resume" checks the copy again from the record. Until then any number of other reboots,
-// or choosing Resume again now, only shows this again; Abort stays available.
+// The durability barrier is a full power cycle with USB unplugged and a wait while off (the
+// prompt asks for 10 seconds, an estimate), done by the owner: nothing shows that a software reset
+// or a deep-sleep wake (which leave the card powered) makes its writes durable, so this triggers
+// neither and the engine passes the barrier only in a boot that began from power-on. After it the
+// pending switch comes up before anything boots (lcBootNeedsOwner), and "Resume" checks the copy
+// again from the record. Until then any number of other reboots, or choosing Resume again now,
+// only shows this again; Abort stays available.
 void askForPowerCycle() { displayError(statusText(Status::NeedsReboot), true); }
 
 // Launcher's own registry names the slot's tile; after a switch it would still show the previous

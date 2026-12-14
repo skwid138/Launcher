@@ -194,16 +194,18 @@ LayoutState g_state = LayoutState::Mismatch;
 uint32_t g_session = 0;
 } // namespace
 
-// RTC slow memory keeps this across software resets and deep sleep; after a power-on its content
-// is undefined. esp_random() alone is only pseudo-random with no entropy source running, so a
-// repeated id would stall the barrier (never pass it: fail-safe, but stuck).
+// RTC slow memory keeps this counter across software resets and deep sleep, so the ids of those
+// boots differ. The barrier passes only in a power-on boot, though, and after a power-on the
+// counter's content is undefined: there the id rests on esp_random() alone, which is only
+// pseudo-random with no entropy source running. A repeat is not expected but not ruled out; it
+// would stall the barrier (never pass it: fail-safe), until a later power cycle draws another id.
 RTC_NOINIT_ATTR static uint32_t s_boots;
 
 // The barrier's boot fact. On the ESP32-S3, ESP_RST_POWERON is the chip reset (reason 0x01) that a
 // power-on gives, but a chip brown-out or the super watchdog give it too (soc/reset_reasons.h), and
-// whether the reset pin does is a hardware question: it shows that this boot was no software reset,
-// deep-sleep wake, watchdog, panic or USB reset, not that the card lost power. That part is the
-// owner's (off with USB unplugged, then on).
+// whether the reset pin does is a hardware question: it shows that this boot was no software,
+// deep-sleep, panic, USB or task, interrupt or RTC watchdog reset, not that the card lost power.
+// That part is the owner's (off with USB unplugged, a wait, then on).
 static bool bootedFromPowerOn() { return esp_reset_reason() == ESP_RST_POWERON; }
 
 uint32_t session() {
