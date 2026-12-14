@@ -200,17 +200,20 @@ void Engine::setLatest(const AppId &app, const GenRef &gen) {
     slot->gen = gen;
 }
 
-// Generation numbers come from the record, but a card can hold numbers this record never issued
-// (a record restored from an older flash image, a second device sharing the card): start above
-// every number already on the card, so no copy is ever written over.
 // The owner's barrier is a full power cycle (USB unplugged): what was written in an earlier boot
 // is taken as durable only in a boot that began from power-on, which came after those writes.
 bool Engine::barrierPassed(uint32_t writtenIn) const { return writtenIn != session_ && afterPowerOn_; }
 
+// Generation numbers come from the record, but a card can hold numbers this record never issued
+// (a record restored from an older flash image, a second device sharing the card): start above
+// every number already on the card, so no copy is ever written over.
+// Returns 0 when no number is left, touching nothing: above a card file numbered ffffffff the
+// count wraps to 0 ("no capture"), and issuing ffffffff would wrap the record's counter to 0.
 uint32_t Engine::reserveGeneration(const char *app) {
     uint32_t n = rec_.nextGen ? rec_.nextGen : 1;
     uint32_t top = 0;
     if (lib_.highestNumber(app, top) && top >= n) n = top + 1;
+    if (n == 0 || n == UINT32_MAX) return 0;
     rec_.nextGen = n + 1;
     return n;
 }
@@ -480,6 +483,7 @@ Status Engine::save(uint32_t &gen) {
     }
     if (!roomForCopy()) return Status::SdFull;
     const uint32_t n = reserveGeneration(rec_.data.owner.s);
+    if (!n) return Status::GenerationsExhausted;
     if (!commit()) return Status::RecordWriteFailed;
     FlashReader src(flash_, layout_.data.offset);
     s = lib_.writeGeneration(rec_.data.owner.s, n, rec_.data.format, layout_.data, src, live, session_);
@@ -610,7 +614,9 @@ Status Engine::leaving() {
     if (!sd_.present()) return Status::NoSd;
     if (!roomForCopy()) return Status::SdFull;
     // A fresh generation number for every attempt: a number once used is never rewritten.
-    rec_.op.capture.gen = reserveGeneration(rec_.data.owner.s);
+    const uint32_t n = reserveGeneration(rec_.data.owner.s);
+    if (!n) return Status::GenerationsExhausted;
+    rec_.op.capture.gen = n;
     rec_.op.capture.sha = live;
     if (!commit()) return Status::RecordWriteFailed;
     FlashReader src(flash_, layout_.data.offset);
@@ -636,7 +642,7 @@ Status Engine::captured() {
     s = lib_.verifyGeneration(rec_.data.owner.s, rec_.op.capture.gen, layout_.data, g);
     if (s == Status::NoSd) return s;
     if (s == Status::Ok && g.sha == rec_.op.capture.sha && live == rec_.op.capture.sha) return toWriting();
-    // The copy didn't survive the reboot, or the source changed (the outgoing app ran after an
+    // The copy didn't survive the power cycle, or the source changed (the outgoing app ran after an
     // interrupted abort): capture again, under a new number.
     rec_.op.phase = Phase::Leaving;
     rec_.op.capture.gen = 0;
@@ -935,7 +941,10 @@ bool Engine::launchAllowed() {
 const char *statusText(Status s) {
     switch (s) {
         case Status::Ok: return "Done";
-        case Status::NeedsReboot: return "Power off, unplug USB, power on";
+        // A quick off and on can give the chip a power-on reset while the card, with its own
+        // capacitance and reset level, keeps power. The wait is an estimate meant to cover that,
+        // not a measured figure.
+        case Status::NeedsReboot: return "Power off, unplug USB, wait 10 seconds, power on";
         case Status::LayoutMismatch: return "Layout mismatch";
         case Status::RecordBlank: return "Not set up";
         case Status::RecordCorrupt: return "Record corrupt";
@@ -956,6 +965,7 @@ const char *statusText(Status s) {
         case Status::GenerationCorrupt: return "Saved state corrupt";
         case Status::StateIncompatible: return "State incompatible";
         case Status::SdFull: return "SD card full";
+        case Status::GenerationsExhausted: return "Saved-state numbers used up";
         case Status::NotAllowedInPhase: return "Not allowed now";
         case Status::BadRequest: return "Bad request";
         case Status::ImageNotRecognised: return "Image not recognised";

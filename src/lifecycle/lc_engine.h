@@ -8,9 +8,11 @@
 //             generation and verified.
 //   Captured  durability barrier: the copy must be read back and verified again in a LATER boot
 //             that began from power-on (the owner switches the device off with USB unplugged
-//             and on again) before anything overwrites its source. A software reset, a
-//             deep-sleep wake or a watchdog or panic reset doesn't pass it: nothing shows that
-//             those make the card's writes durable.
+//             and on again) before anything overwrites its source. A software, deep-sleep,
+//             panic, USB or task-, interrupt- or RTC-watchdog reset doesn't pass it: nothing
+//             shows that those make the card's writes durable. A power-on boot is necessary,
+//             not sufficient: on the ESP32-S3 a super-watchdog chip reset reports power-on too,
+//             with the card still powered.
 //   Writing   the slot and data are recorded in flux for the target; the image is written with
 //             its magic byte held at 0xFF (not bootable) and verified against the manifest's
 //             digest; the data is restored from the pinned generation, erased for an explicit
@@ -72,8 +74,8 @@ Digest layoutFingerprint(Hasher &sha, const ManagedLayout &layout, bool &ok);
 class Engine {
 public:
     // `session` identifies this boot; it must differ between boots. `afterPowerOn`: this boot
-    // began with the board powering up (a power-on reset), so the power went off after every
-    // write of an earlier boot; only such a boot passes the durability barrier.
+    // began with a power-on reset; only such a boot passes the durability barrier, which takes it
+    // as the owner's power cycle after every write of an earlier boot.
     Engine(
         Flash &flash, Storage &sd, Hasher &sha, ImageCheck &check, const ManagedLayout &layout,
         uint32_t session, bool afterPowerOn
