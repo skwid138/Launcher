@@ -3,7 +3,9 @@
 # Compiles LAUNCHER_TREE/src/lifecycle/*.cpp, unmodified, with AddressSanitizer and UBSan against
 # the fakes here and runs the tests. LAUNCHER_TREE defaults to this repository; ARDUINOJSON_SRC
 # defaults to its lib/ArduinoJson submodule (git submodule update --init lib/ArduinoJson).
-# Exit status: 0 all tests pass, 1 a test fails, 2 the build fails or inputs are missing.
+# Exit status: 0 all tests pass, 1 a test fails, 2 the build fails or inputs are missing, 124 a test
+# binary ran past its deadline (LC_DEADLINE_S seconds, default 600; 0 turns it off; see deadline.h),
+# 128 + N the lifecycle test binary was killed by signal N. The first binary's failure status is kept.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tree="${1:-$here/../../..}"
@@ -17,14 +19,31 @@ if [ ! -d "$tree/src/lifecycle" ]; then
   exit 2
 fi
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+pid=""
+# On any exit, including a TERM, INT or HUP sent to this script, stop the running test binary as well.
+# A SIGKILL of this script can't be caught: the binaries' own deadline covers that case.
+trap 'if [ -n "$pid" ]; then kill -TERM "$pid" 2>/dev/null; fi; rm -rf "$work"' EXIT
+# Runs a test binary in the background (only so that the trap knows its PID) and returns its status,
+# or 124 when it ran past its deadline (SIGALRM, 128 + 14).
+run_test() {
+  "$1" &
+  pid=$!
+  wait "$pid"
+  local rc=$?
+  pid=""
+  if [ "$rc" -eq 142 ]; then
+    echo "run.sh: $(basename "$1") did not finish within LC_DEADLINE_S (default 600 seconds)" >&2
+    rc=124
+  fi
+  return "$rc"
+}
 c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra \
   -DLAUNCHER_LIFECYCLE=1 -DARDUINOJSON_ENABLE_PROGMEM=0 \
   -I"$tree/src/lifecycle" -I"$here" -I"$aj" \
   "$tree"/src/lifecycle/lc_layout.cpp "$tree"/src/lifecycle/lc_record.cpp "$tree"/src/lifecycle/lc_store.cpp \
   "$tree"/src/lifecycle/lc_engine.cpp "$tree"/src/lifecycle/lc_guard.cpp "$tree"/src/lifecycle/lc_choices.cpp \
   "$here/test_lifecycle.cpp" -o "$work/test_lifecycle" || exit 2
-"$work/test_lifecycle"
+run_test "$work/test_lifecycle"
 status=$?
 # Legacy wiring: stock backup_manager.cpp, unmodified, against the backup_manager fakes and the
 # real fence decisions. The fakes must shadow the real headers, so the sources are copied first.
@@ -37,5 +56,11 @@ c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefin
   -I"$legacy" -I"$aj" -I"$tree/src" -I"$tree/src/lifecycle" \
   "$legacy/backup_manager.cpp" "$tree"/src/lifecycle/lc_guard.cpp "$tree"/src/lifecycle/lc_layout.cpp \
   "$here/test_legacy_backup.cpp" -o "$work/test_legacy" || exit 2
-"$work/test_legacy" || status=1
-exit $status
+run_test "$work/test_legacy"
+legacy_status=$?
+if [ "$legacy_status" -eq 124 ]; then
+  status=124
+elif [ "$legacy_status" -ne 0 ] && [ "$status" -eq 0 ]; then
+  status=1
+fi
+exit "$status"

@@ -3,6 +3,7 @@
 // lab's Python fault model (skwid138/cardputer-lab, research/guest-environments/lifecycle) is a
 // separate, model-only artefact; the tests named after its counterexamples re-establish each property against
 // this code.
+#include "deadline.h"
 #include "fakes.h"
 #include "lc_choices.h"
 #include "lc_engine.h"
@@ -662,6 +663,7 @@ static const std::string kRecordCopyDigest =
 #include "test_lifecycle_generations.inc"
 
 int main() {
+    if (!armDeadline()) return 2;
     struct {
         const char *name;
         void (*fn)();
