@@ -5,7 +5,9 @@
 # defaults to its lib/ArduinoJson submodule (git submodule update --init lib/ArduinoJson).
 # Exit status: 0 all tests pass, 1 a test fails, 2 the build fails or inputs are missing, 124 a test
 # binary ran past its deadline (LC_DEADLINE_S seconds, default 600; 0 turns it off; see deadline.h),
-# 128 + N the lifecycle test binary was killed by signal N. The first binary's failure status is kept.
+# 128 + N a test binary was killed by signal N. When more than one step fails, the status is the first
+# failure's, in this order: lifecycle build (then nothing else runs), lifecycle tests, legacy build,
+# legacy tests. run_sh_test.sh checks this.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 tree="${1:-$here/../../..}"
@@ -51,16 +53,19 @@ legacy="$work/legacy"
 mkdir -p "$legacy"
 cp -R "$here/../backup_manager/fakes/." "$legacy/"
 cp "$tree/src/backup_manager.cpp" "$tree/src/backup_manager.h" "$legacy/"
-c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+if ! c++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
   -DARDUINO=1 -DARDUINOJSON_ENABLE_PROGMEM=0 -DLAUNCHER_LIFECYCLE=1 \
   -I"$legacy" -I"$aj" -I"$tree/src" -I"$tree/src/lifecycle" \
   "$legacy/backup_manager.cpp" "$tree"/src/lifecycle/lc_guard.cpp "$tree"/src/lifecycle/lc_layout.cpp \
-  "$here/test_legacy_backup.cpp" -o "$work/test_legacy" || exit 2
+  "$here/test_legacy_backup.cpp" -o "$work/test_legacy"; then
+  if [ "$status" -eq 0 ]; then
+    status=2
+  fi
+  exit "$status"
+fi
 run_test "$work/test_legacy"
 legacy_status=$?
-if [ "$legacy_status" -eq 124 ]; then
-  status=124
-elif [ "$legacy_status" -ne 0 ] && [ "$status" -eq 0 ]; then
-  status=1
+if [ "$status" -eq 0 ]; then
+  status=$legacy_status
 fi
 exit "$status"
