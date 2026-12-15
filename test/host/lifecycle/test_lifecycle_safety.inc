@@ -613,11 +613,8 @@ static void test_a_failed_read_while_enabling_changes_nothing() {
                     CHECK(enablingWithTheMagicSet(w, c, want));
                     want = targetRuns(w, uint32_t(9393 + int(c)));
                     w.check.fail = true;
-                } else if (c == Choice::Fresh) {
-                    CHECK(worldAtEnabling(w)); // the image held, never enabled
-                    want = blank();
                 } else {
-                    continue; // worldAtEnabling reaches a held target for Fresh only
+                    w = heldAtEnabling(c, want); // the image held, never enabled
                 }
                 const Snapshot snap(w);
                 Status s;
@@ -791,6 +788,12 @@ static void test_every_cut_while_enabling_then_a_target_run_keeps_its_data() {
             if (mayRun) {
                 want = targetRuns(t, uint32_t(7000 + k));
                 ++ran;
+                // Not verified bootable now (the check fails): a stop, with nothing written.
+                World v = t;
+                v.check.fail = true;
+                const Snapshot snap(v);
+                CHECK(resumeNow(v) == Status::TargetMayHaveRun && snap.same(v));
+                ++stopped;
             }
             for (long n = -1; n < 3; ++n) {
                 World u = t;
