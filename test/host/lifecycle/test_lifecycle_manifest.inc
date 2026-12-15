@@ -9,7 +9,7 @@
 
 // The digest of manifest-corpus/SHA256SUMS. Another copy of the corpus is the same when its pin is.
 static const std::string kManifestCorpusSums =
-    "7c3c83ee4b9bc8c387679a06c19550d50c1da29a4652a309f8a1f752d7afb9eb";
+    "51ddd23826da731dee990baf072f108f6e52bd30a7fc87a84ad0f4c8ff5da80e";
 
 static std::string corpusPath(const std::string &name) {
     std::string self = __FILE__; // run.sh compiles this file by its absolute path
@@ -122,7 +122,7 @@ static void test_the_manifest_loader_gives_every_corpus_verdict() {
         const bool own = name == "README.md" || name == "cases.tsv" || name == ".gitattributes";
         if (!own) CHECK(seen.count(name) == 1);
     }
-    CHECK(cases >= 120 && refused >= 95 && admitted_ >= 14);
+    CHECK(cases >= 128 && refused >= 100 && admitted_ >= 16);
 }
 
 // What the corpus can't show by itself: the refusals are parseManifest's own, not the loader's.
@@ -173,6 +173,15 @@ static void test_parse_manifest_bounds_its_input() {
         deep.replace(deep.find("\"1.0\""), 5, std::string(levels, '[') + std::string(levels, ']'));
         CHECK(deep.size() <= kManifestMax);
         CHECK(!parses(deep));
+    }
+    // A buffer that ends inside a UTF-8 sequence or an escape, with no NUL after it (the loader always
+    // adds one; another caller need not): refused without reading past its end (ASan checks that).
+    const char *const tails[] = {"\xe2",   "\xe2\x82", "\xf0\x9f\x98",    "\\",
+                                 "\\u00e", "\\ud83d",   "\\ud83d\\ude0"};
+    for (const char *tail : tails) {
+        const std::string t = std::string("{\"name\":\"A") + tail;
+        const std::vector<char> exact(t.begin(), t.end());
+        CHECK(parseManifest(exact.data(), exact.size(), "alpha", m) != Status::Ok);
     }
 }
 

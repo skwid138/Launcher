@@ -120,3 +120,10 @@ short-unicode-escape.json	fixture-a	refuse	-	a \u escape with three hex digits
 invalid-utf8-key.json	fixture-a	refuse	-	invalid UTF-8 in a key
 nested-11.json	fixture-a	refuse	-	11 levels of arrays
 nested-250.json	fixture-a	refuse	-	250 levels of arrays: neither reader recurses that deep
+utf8-f9.json	fixture-a	refuse	-	a lead byte no UTF-8 uses (F9) whose bits would decode in range
+utf8-bad-continuation.json	fixture-a	refuse	-	a lead byte followed by a byte that is not a continuation byte
+escaped-controls.json	fixture-a	admit	41080c0a0d095a	the escapes \b \f \n \r \t
+bool-size.json	fixture-a	refuse	-	true is not an image size
+app-id-48.json	abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbc	admit	53796e74686574696320666978747572652041	an app id of 48 characters, the longest
+app-id-49.json	abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcd	refuse	-	an app id of 49 characters
+app-id-trailing-dot.json	fixture-a.	refuse	-	an app id ending in a dot (FAT drops it)
