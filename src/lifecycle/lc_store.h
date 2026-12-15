@@ -28,8 +28,18 @@ struct Manifest {
     uint32_t dataSize;
     char dataFs[9]; // "littlefs", "spiffs" or "fat"
     Format format;  // the state format; generations restore only into the same format
-    // Admission (all required in the file). The first increment admits only guests whose
-    // persistent state is in their data partition and that never write flash outside it.
+    // Admission claims (all required in the file). They describe application persistence: the state
+    // the guest's own code, and the libraries it links, keep and write. fsOnly: all of it is in the
+    // declared data partition, mounted by that label (an unlabelled SPIFFS.begin() takes the first
+    // SPIFFS partition, which may be another's); nvsState: some is in NVS; rawFlash: that code
+    // writes or erases flash outside the data partition; selfUpdate: it changes an app image or the
+    // boot selection. They do not describe the platform runtime's own writes (Arduino-ESP32: NVS
+    // initialisation, its erase of the whole NVS partition on NO_FREE_PAGES or NEW_VERSION_FOUND,
+    // the rollback mark-valid, a core dump on a panic). The policy admits those only one by one, as
+    // listed on the host side for a pinned runtime the guest is built on, never as a general NVS or
+    // flash exemption, and nothing unknown. That is a rule for whoever writes and reviews a guest's
+    // admission declaration, not a check: this code reads only the four claims, and the host tool
+    // checks only that a declaration states its basis.
     bool fsOnly;
     bool nvsState;
     bool rawFlash;
@@ -44,8 +54,20 @@ struct Generation {
     Format format;
 };
 
-// Parses and validates a manifest; `app` must match its app_id. Unknown keys are refused.
+// The largest manifest file read; the loader's buffer keeps one more byte for a terminating NUL.
+constexpr size_t kManifestMax = 1023;
+
+// Parses and validates a manifest; `app` must match its app_id. Unknown keys are refused, and so
+// is any text that is not exactly one strict JSON object (RFC 8259, valid UTF-8, no NUL, no
+// repeated key) of at most kManifestMax bytes, so the device reads what a strict checker read.
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &out);
+// parseManifest's first step: the number of keys in s[0..n) (all its objects' together) when it is
+// exactly one RFC 8259 JSON object in valid UTF-8, with no NUL (raw or escaped), no unpaired surrogate
+// escape, at most 32 levels deep and only JSON whitespace around it; -1 otherwise. It reads nothing
+// past s[n - 1] and needs no NUL there. Declared here so host tests can pin its rules by themselves:
+// ArduinoJson refuses much of the same text, which would hide a weakened rule behind it.
+long strictObjectKeys(const char *s, size_t n);
+// The first increment admits only fsOnly && !nvsState && !rawFlash && !selfUpdate.
 bool admitted(const Manifest &m);
 // The package's data requirements match the managed data slot exactly.
 bool dataShapeMatches(const Manifest &m, const Region &data);
