@@ -59,6 +59,12 @@ constexpr size_t kManifestMax = 1023;
 // is any text that is not exactly one strict JSON object (RFC 8259, valid UTF-8, no NUL, no
 // repeated key) of at most kManifestMax bytes, so the device reads what a strict checker read.
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &out);
+// parseManifest's first step: the number of keys in s[0..n) (all its objects' together) when it is
+// exactly one RFC 8259 JSON object in valid UTF-8, with no NUL (raw or escaped), no unpaired surrogate
+// escape, at most 32 levels deep and only JSON whitespace around it; -1 otherwise. It reads nothing
+// past s[n - 1] and needs no NUL there. Declared here so host tests can pin its rules by themselves:
+// ArduinoJson refuses much of the same text, which would hide a weakened rule behind it.
+long strictObjectKeys(const char *s, size_t n);
 // The first increment admits only fsOnly && !nvsState && !rawFlash && !selfUpdate.
 bool admitted(const Manifest &m);
 // The package's data requirements match the managed data slot exactly.

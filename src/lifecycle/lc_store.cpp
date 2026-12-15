@@ -186,8 +186,8 @@ size_t numberEnd(const char *s, size_t n, size_t i) {
     return i;
 }
 
-// The number of keys in s[0..n) (all its objects' together) when it is exactly one strict JSON
-// object, nested at most 32 levels deep, with only JSON whitespace around it; -1 otherwise.
+} // namespace
+
 long strictObjectKeys(const char *s, size_t n) {
     enum { Value, ValueOrEnd, Key, KeyOrEnd, Colon, Next, Done } want = Value;
     uint32_t objects = 0; // bit d set: the container at depth d + 1 is an object
@@ -257,6 +257,8 @@ long strictObjectKeys(const char *s, size_t n) {
         want = depth == 0 ? Done : Next;
     }
 }
+
+namespace {
 
 const char *const kManifestKeys[] = {"schema", "app_id", "name", "version", "image", "data", "admission"};
 const char *const kImageKeys[] = {"file", "size", "sha256"};

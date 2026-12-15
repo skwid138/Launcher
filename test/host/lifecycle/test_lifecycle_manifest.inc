@@ -191,6 +191,43 @@ static void test_parse_manifest_bounds_its_input() {
     for (const char *text : {"]", "],", "]x", "] {}", "]]", "}", "},", "{}]", "{}],"}) CHECK(!parses(text));
 }
 
+// The scan's rules by themselves. ArduinoJson 7.4.3 refuses much of this text too, so through
+// parseManifest a weakened rule would not show (and an ArduinoJson upgrade could then let it through);
+// here each must hold on its own. Every buffer is exactly its text, so a read past it is an ASan report.
+static void test_the_manifest_scan_is_strict_by_itself() {
+    auto scan = [](const std::string &text) {
+        const std::vector<char> exact(text.begin(), text.end());
+        return strictObjectKeys(exact.data(), exact.size());
+    };
+    // Accepted, counting the keys of every object at every level.
+    CHECK(scan("{}") == 0);
+    CHECK(scan(" \t\r\n{\"a\":1}\r\n") == 1);
+    CHECK(scan("{\"a\":[1,2],\"b\":{}}") == 2);               // an array is not an object
+    CHECK(scan("{\"a\":{},\"b\":[1,{\"c\":[]}]}") == 3);      // a level reused by the other kind
+    CHECK(scan("{\"a\":[{\"b\":true},{\"c\":false}],\"d\":null}") == 4);
+    CHECK(scan("{\"a\":[-0,0.5,-1.25e+3,2E-2,10]}") == 1);
+    CHECK(scan("{\"a\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\ud83d\\ude00\"}") == 1);
+    CHECK(scan("{\"a\":1,\"a\":2}") == 2); // a repeat is counted; parseManifest refuses the count
+    // Refused, a rule of the scan's own on each line.
+    const char *const refused[] = {
+        "", " ", "[]", "[{}]", "\"a\"", "1", "true", "null",                        // not one object
+        "{", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":[1", "{\"a\":\"b",              // cut short
+        "{\"a\" 1}", "{\"a\"::1}", "{1:1}", "{a:1}", "{'a':1}",                       // keys, colons
+        "{\"a\":1,}", "{,\"a\":1}", "{\"a\":1,,\"b\":2}", "{\"a\":1 \"b\":2}",        // object commas
+        "{\"a\":[1,]}", "{\"a\":[,1]}", "{\"a\":[1 2]}", "{\"a\":[\"b\":1]}",         // array commas
+        "{\"a\":[1}}", "{\"a\":{\"b\":1]}", "{\"a\":[{}}]}", "{\"a\":{},\"b\":[1,2}}", // closers
+        "{\"a\":1.}", "{\"a\":.5}", "{\"a\":1e}", "{\"a\":1E+}", "{\"a\":+1}",       // numbers
+        "{\"a\":01}", "{\"a\":-}", "{\"a\":-01}", "{\"a\":0x1}",
+        "{\"a\":tru}", "{\"a\":True}", "{\"a\":nul}", "{\"a\":NaN}",                // literals
+        "{\"a\":\"\\x\"}", "{\"a\":\"\\u00G0\"}", "{\"a\":\"\\'\"}",                // escapes
+        "{\"a\":1}x", "{\"a\":1}{}", "{\"a\":1}\f", "\f{\"a\":1}", "\v{}",            // around it
+    };
+    for (const char *text : refused) CHECK(scan(text) == -1);
+    // A backslash then a NUL: the NUL is not an escape character (nor allowed raw).
+    CHECK(scan(std::string("{\"a\":\"\\") + '\0' + "\"}") == -1);
+}
+
 #define LC_MANIFEST_TESTS                                                                                    \
     T(test_the_manifest_corpus_is_intact), T(test_the_manifest_loader_gives_every_corpus_verdict),           \
-        T(test_parse_manifest_refuses_ambiguous_text_itself), T(test_parse_manifest_bounds_its_input),
+        T(test_parse_manifest_refuses_ambiguous_text_itself), T(test_parse_manifest_bounds_its_input),       \
+        T(test_the_manifest_scan_is_strict_by_itself),
