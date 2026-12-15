@@ -75,3 +75,48 @@ empty.json	fixture-a	refuse	-	an empty file
 exponent-integer.json	fixture-a	refuse	-	an exponent never makes an integer
 float-size.json	fixture-a	refuse	-	a fraction never makes an integer
 too-large.json	fixture-a	refuse	-	1024 bytes: more than the loader's buffer takes
+bool-schema.json	fixture-a	refuse	-	true is not the integer 1
+int-claim.json	fixture-a	refuse	-	1 is not a boolean
+string-size.json	fixture-a	refuse	-	a number in a string is not a number
+null-version.json	fixture-a	refuse	-	null is not a string
+array-version.json	fixture-a	refuse	-	an array is not a string
+object-version.json	fixture-a	refuse	-	an object is not a string
+negative-size.json	fixture-a	refuse	-	a negative data size
+u32-overflow.json	fixture-a	refuse	-	one more than the largest u32
+huge-integer.json	fixture-a	refuse	-	an integer beyond 64 bits
+zero-image-size.json	fixture-a	refuse	-	an empty image
+zero-data-size.json	fixture-a	load	53796e74686574696320666978747572652041	a zero data size reads, then is not the slot's
+subtype-254.json	fixture-a	load	53796e74686574696320666978747572652041	the largest subtype reads, then is not the slot's
+subtype-255.json	fixture-a	refuse	-	subtype 255 (0xFF) is out of range
+schema-2.json	fixture-a	refuse	-	an unknown schema
+missing-version.json	fixture-a	refuse	-	a required key missing
+missing-claim.json	fixture-a	refuse	-	a required claim missing
+unknown-key.json	fixture-a	refuse	-	an unknown top-level key
+unknown-claim.json	fixture-a	refuse	-	an unknown claim
+empty-key.json	fixture-a	refuse	-	an empty key
+empty-name.json	fixture-a	refuse	-	an empty name
+name-33-bytes.json	fixture-a	refuse	-	a name of 33 UTF-8 bytes
+long-version.json	fixture-a	admit	53796e74686574696320666978747572652041	a long version: no limit but the file's size
+uppercase-sha256.json	fixture-a	refuse	-	an image digest in upper case
+short-sha256.json	fixture-a	refuse	-	an image digest of 63 digits
+app-id-mismatch.json	fixture-a	refuse	-	app_id differs from the package directory
+uppercase-app-id.json	fixture-a	refuse	-	an app id with an upper-case letter
+label-17-bytes.json	fixture-a	refuse	-	a 17-byte data label
+label-16-bytes.json	fixture-a	load	53796e74686574696320666978747572652041	a 16-byte label reads, then is not the slot's
+fs-ext4.json	fixture-a	refuse	-	a filesystem neither reader knows
+fs-fat.json	fixture-a	admit	53796e74686574696320666978747572652041	data.fs is read but not part of the slot's shape (neither reader compares it)
+format-33.json	fixture-a	refuse	-	a 33-character format
+format-space.json	fixture-a	refuse	-	a space in the format
+image-file-upper-ext.json	fixture-a	refuse	-	an image file not ending in .bin
+image-file-dot.json	fixture-a	refuse	-	an image file starting with a dot
+image-file-slash.json	fixture-a	refuse	-	an image file with a path
+trailing-comma.json	fixture-a	refuse	-	a comma before a closing brace
+missing-comma.json	fixture-a	refuse	-	two members without a comma
+trailing-formfeed.json	fixture-a	refuse	-	a form feed after the object (not JSON whitespace)
+leading-vtab.json	fixture-a	refuse	-	a vertical tab before the object
+nbsp-whitespace.json	fixture-a	refuse	-	a no-break space between tokens
+nul-between-tokens.json	fixture-a	refuse	-	a raw NUL between tokens
+short-unicode-escape.json	fixture-a	refuse	-	a \u escape with three hex digits
+invalid-utf8-key.json	fixture-a	refuse	-	invalid UTF-8 in a key
+nested-11.json	fixture-a	refuse	-	11 levels of arrays
+nested-250.json	fixture-a	refuse	-	250 levels of arrays: neither reader recurses that deep

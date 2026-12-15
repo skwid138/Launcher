@@ -9,7 +9,7 @@
 
 // The digest of manifest-corpus/SHA256SUMS. Another copy of the corpus is the same when its pin is.
 static const std::string kManifestCorpusSums =
-    "debc847e7507f5db9e6b9560685955815eab7f63a17ad0cbc5bd78da08e0b109";
+    "7c3c83ee4b9bc8c387679a06c19550d50c1da29a4652a309f8a1f752d7afb9eb";
 
 static std::string corpusPath(const std::string &name) {
     std::string self = __FILE__; // run.sh compiles this file by its absolute path
@@ -122,7 +122,7 @@ static void test_the_manifest_loader_gives_every_corpus_verdict() {
         const bool own = name == "README.md" || name == "cases.tsv" || name == ".gitattributes";
         if (!own) CHECK(seen.count(name) == 1);
     }
-    CHECK(cases >= 70 && refused >= 50 && admitted_ >= 10);
+    CHECK(cases >= 120 && refused >= 95 && admitted_ >= 14);
 }
 
 // What the corpus can't show by itself: the refusals are parseManifest's own, not the loader's.
