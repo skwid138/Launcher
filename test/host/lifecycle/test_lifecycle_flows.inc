@@ -21,6 +21,21 @@ static std::string genFile(const char *app, uint32_t gen, const char *ext) {
     return p;
 }
 
+// Removing old copies is off on the device (Engine::prune refuses). Its removal mechanics
+// stay in the engine, unreachable from the device, so that re-enabling starts from reviewed code;
+// these tests keep exercising them through this friend. Their planning protects only this
+// record's marks: what they show is how removal behaves, not that the planning is safe.
+namespace lc {
+struct PruneMechanicsTest {
+    static Status run(
+        Engine &e, const std::vector<AppId> &apps, size_t keep, Engine::PruneAsk ask, void *ctx,
+        std::vector<PrunePlan> &plans
+    ) {
+        return e.pruneUnchecked(apps, keep, ask, ctx, plans);
+    }
+};
+} // namespace lc
+
 // The owner's prune of one app, confirming whatever list it is shown; `removed` counts the items
 // that went.
 static bool confirmAll(const std::vector<PrunePlan> &, void *) { return true; }
@@ -30,7 +45,7 @@ pruneApp(Engine &e, const char *app, size_t keep, size_t &removed, std::vector<P
     apps[0].set(app);
     std::vector<PrunePlan> local;
     std::vector<PrunePlan> &out = plans ? *plans : local;
-    Status s = e.prune(apps, keep, confirmAll, nullptr, out);
+    Status s = PruneMechanicsTest::run(e, apps, keep, confirmAll, nullptr, out);
     removed = 0;
     for (const PrunePlan &p : out)
         for (const PruneItem &i : p.items) removed += i.result == PruneResult::Removed;

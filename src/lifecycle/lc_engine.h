@@ -126,19 +126,11 @@ public:
     // switch (DataNotSaved): its data is the app's live data, never captured, and would be lost;
     // freeing the slot keeps it, and a later switch captures it first.
     Status recover(Choice choice, uint32_t gen);
-    // What a prune of `app` would remove, removing nothing: verified generations beyond the
-    // newest `keep`, never the one holding its latest kept state, and the files of failed
-    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
-    // state's). Never with an operation pending.
-    Status planPrune(const char *app, size_t keep, PrunePlan &plan);
-    // The owner's prune. Plans every app in `apps`, hands the whole list to `ask`, and removes
-    // nothing unless `ask` returns true for exactly that list (the menu returns true only for its
-    // explicit "Remove" line; cancel, Esc and leaving the screen remove nothing). Then removes the
-    // items in order, each only if it is still what was shown, and stops at the first one the
-    // card fails to remove or can't show; each item's result says what a complete listing of the
-    // card shows now. Returns Ok with `plans` empty when there is nothing to remove, Declined when
-    // the owner said no, Ok when every item went, PruneIncomplete or NoSd otherwise; on an error
-    // before the question, `plans` is empty. Nothing is recorded: a retry plans afresh.
+    // The owner's "remove old copies". Off: a saved copy carries no record identity, so nothing on
+    // the card shows that a copy is this record's rather than another managed unit's or an older
+    // lineage's, whose only or latest copy it may be. Returns PruneUnavailable with `plans` empty,
+    // without reading the card or asking (BadRequest without `ask`). Re-enabling needs an owner
+    // decision; see prune() in lc_engine.cpp.
     using PruneAsk = bool (*)(const std::vector<PrunePlan> &plans, void *ctx);
     Status prune(
         const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
@@ -168,6 +160,28 @@ public:
     static constexpr int kMaxPhaseSteps = 8;
 
 private:
+    // The removal mechanics prune() used before it was turned off, kept unchanged and reachable
+    // only from the host tests (friend), so that re-enabling starts from reviewed, tested code.
+    // NOT safe as they are: planPrune protects only this record's latest marks.
+    friend struct PruneMechanicsTest;
+    // What a prune of `app` would remove, removing nothing: verified generations beyond the
+    // newest `keep`, never the one holding its latest kept state, and the files of failed
+    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
+    // state's). Never with an operation pending.
+    Status planPrune(const char *app, size_t keep, PrunePlan &plan);
+    // Plans every app in `apps`, hands the whole list to `ask`, and removes nothing unless `ask`
+    // returns true for exactly that list (the menu returned true only for its explicit "Remove"
+    // line; cancel, Esc and leaving the screen remove nothing). Then removes the items in order,
+    // each only if it is still what was shown, and stops at the first one the card fails to
+    // remove or can't show; each item's result says what a complete listing of the card shows
+    // now. Returns Ok with `plans` empty when there is nothing to remove, Declined when the owner
+    // said no, Ok when every item went, PruneIncomplete or NoSd otherwise; on an error before the
+    // question, `plans` is empty. Nothing is recorded: a retry plans afresh.
+    Status pruneUnchecked(
+        const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
+    );
+    PruneResult removeItem(const char *app, const PruneItem &item);
+
     Status ready() const;
     Status advance();
     Status leaving();
@@ -186,7 +200,6 @@ private:
     bool roomForCopy();
     bool dataIsAsChosen(bool &asChosen);
     Status slotHolds(const AppId &app, const Digest &image, uint32_t size);
-    PruneResult removeItem(const char *app, const PruneItem &item);
 
     bool imageHead(uint8_t &head);
     bool hashRange(uint32_t addr, uint32_t len, const uint8_t *header, size_t headerLen, Digest &out);

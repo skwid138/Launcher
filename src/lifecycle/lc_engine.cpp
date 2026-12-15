@@ -958,7 +958,29 @@ PruneResult Engine::removeItem(const char *app, const PruneItem &item) {
     return gone ? PruneResult::Removed : PruneResult::Unknown;
 }
 
+// Removing old copies is off. The planning below protects only this record's latest marks and
+// counts copies by number, but the card can hold copies this record never made or no longer
+// tracks: another managed unit's (whose only or latest copy one may be), an older lineage's (a
+// record restored from an older flash image), copies whose mark this record dropped (more apps
+// than marks), copies whose sidecar is gone, and copies of this boot that haven't passed the
+// barrier. Sidecar schema 1 carries no record identity, so none of these can be told apart
+// without a new on-disk format, and a copy whose owner is unknown is never removed. Nothing is
+// read or asked: the menu shows the reason.
+//
+// To re-enable (an owner decision, then its own review): give the record and every new sidecar a
+// record identity (a persisted format change); plan only copies carrying this record's identity,
+// never legacy copies without one, never copies written in this boot or before the last barrier,
+// and keep each app's newest verified copy even when its mark was dropped; then call
+// pruneUnchecked() with that filter and run its tests (test_lifecycle_prune.inc and the prune
+// searches in test_lifecycle_faults.inc) against the new planning.
 Status Engine::prune(
+    const std::vector<AppId> &, size_t, PruneAsk ask, void *, std::vector<PrunePlan> &plans
+) {
+    plans.clear();
+    return ask ? Status::PruneUnavailable : Status::BadRequest;
+}
+
+Status Engine::pruneUnchecked(
     const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
 ) {
     plans.clear();
@@ -1046,6 +1068,7 @@ const char *statusText(Status s) {
         case Status::DataNotSaved: return "Data not saved: free the slot, then switch";
         case Status::Declined: return "Nothing removed";
         case Status::PruneIncomplete: return "Some copies remain";
+        case Status::PruneUnavailable: return "Nothing removed: copies may be another device's";
     }
     return "?";
 }

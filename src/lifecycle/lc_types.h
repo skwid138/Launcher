@@ -89,8 +89,9 @@ enum class Status : uint8_t {
     TargetMayHaveRun,
     DataNotSaved, // a Keep switch's live data has no copy: giving it up is refused (free the slot)
     // Prune outcomes (nothing recorded; the card is the truth and a retry plans afresh)
-    Declined,        // the owner did not confirm the list: nothing removed
-    PruneIncomplete, // some confirmed copies are still on the card; each item says which and why
+    Declined,         // the owner did not confirm the list: nothing removed
+    PruneIncomplete,  // some confirmed copies are still on the card; each item says which and why
+    PruneUnavailable, // removing copies is off: nothing shows which copies are this record's
 };
 
 const char *statusText(Status s);

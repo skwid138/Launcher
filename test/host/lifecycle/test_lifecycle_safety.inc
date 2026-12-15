@@ -3,7 +3,8 @@
 // card stay exactly as they were.
 //   - owned data keeps its owner through every recovery;
 //   - it is overwritten only after a capture past the barrier;
-//   - a target that may have run never has its data redone.
+//   - a target that may have run never has its data redone;
+//   - removing old copies is refused before the card is touched.
 
 // Everything a refusal must leave as it was.
 struct Snapshot {
@@ -698,6 +699,158 @@ static void test_every_cut_while_enabling_then_a_target_run_keeps_its_data() {
     }
 }
 
+// ---------------------------------------------------------------- removing old copies is off
+
+// Cards whose copies this record can't vouch for. Whatever the card holds, prune reads and
+// removes nothing and asks nothing.
+static void test_prune_is_refused_before_it_touches_the_card() {
+    struct Case {
+        const char *name;
+        std::function<void(World &)> build;
+    };
+    auto saves = [](World &w, const char *app, int n, bool powerCycles) {
+        for (int i = 0; i < n; ++i) {
+            w.run(app, uint32_t(10 + i));
+            saveNow(w);
+            if (powerCycles) w.reboot();
+        }
+    };
+    const std::vector<Case> cases = {
+        {"another record's latest copy",
+         [](World &a) {
+             adopt(a, "alpha");
+             a.run("alpha", 2);
+             saveNow(a);
+             World b;
+             b.sd = a.sd;
+             adopt(b, "alpha");
+             b.run("alpha", 3);
+             CHECK(switchTo(b, "bravo", Choice::Fresh) == Status::Ok); // b's alpha: only its copy
+             a.sd = b.sd;
+             a.run("alpha", 4);
+             saveNow(a);
+             a.run("alpha", 5);
+             saveNow(a);
+         }},
+        {"an older lineage's copies",
+         [saves](World &w) {
+             World old;
+             adopt(old, "alpha");
+             saves(old, "alpha", 3, true);
+             w.sd = old.sd;
+             adopt(w, "alpha");
+             saves(w, "alpha", 1, true);
+         }},
+        {"a mark this record dropped",
+         [saves](World &w) {
+             for (int i = 0; i < 9; ++i) w.addPackage("app" + std::to_string(i), 0x1100 + i, "fmt");
+             w.initial = w.flash.mem;
+             adopt(w, "alpha");
+             saves(w, "alpha", 3, true);
+             for (int i = 0; i < 9; ++i) {
+                 const std::string app = "app" + std::to_string(i);
+                 CHECK(switchTo(w, app.c_str(), Choice::Fresh) == Status::Ok);
+                 w.latest[app] = blank();
+                 w.run(app, 1);
+             }
+         }},
+        {"a corrupt sidecar",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 3, true);
+             w.sd.files[genFile("alpha", 1, ".json")] = {'{'};
+         }},
+        {"a missing sidecar",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 3, true);
+             w.sd.files.erase(genFile("alpha", 1, ".json"));
+         }},
+        {"copies of this boot",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 1, true);
+             saves(w, "alpha", 3, false);
+         }},
+        {"a listing that fails",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 4, true);
+             w.sd.failList = [](const std::string &) { return true; };
+         }},
+        {"a copy that can't be read",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 4, true);
+             w.sd.failRead = [](const std::string &p) {
+                 return p.size() > 4 && p.substr(p.size() - 4) == ".bin";
+             };
+         }},
+        {"a pulled card that still reads as present",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 4, true);
+             w.sd.inserted = false;
+             w.sd.stickyMount = true;
+         }},
+        {"an operation pending",
+         [saves](World &w) {
+             adopt(w, "alpha");
+             saves(w, "alpha", 4, true);
+             w.run("alpha", 99);
+             Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+             e.load();
+             CHECK(e.beginSwitch({"bravo", Choice::Fresh, 0}) == Status::NeedsReboot);
+         }},
+    };
+    for (const Case &c : cases) {
+        World w;
+        c.build(w);
+        const Snapshot snap(w);
+        long removes = 0, reads = 0, listings = 0;
+        auto failRemove = w.sd.failRemove;
+        auto failRead = w.sd.failRead;
+        auto failList = w.sd.failList;
+        w.sd.failRemove = [&](const std::string &p) {
+            ++removes;
+            return failRemove ? failRemove(p) : false;
+        };
+        w.sd.failRead = [&](const std::string &p) {
+            ++reads;
+            return failRead ? failRead(p) : false;
+        };
+        w.sd.failList = [&](const std::string &p) {
+            ++listings;
+            return failList ? failList(p) : false;
+        };
+        const int before = g_failures;
+        for (size_t keep : {size_t(1), size_t(2), size_t(100)}) {
+            Asked a;
+            a.answer = true;
+            std::vector<PrunePlan> plans(1);
+            Status s;
+            {
+                Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+                e.load();
+                reads = listings = 0; // what the engine itself reads from here on
+                s = e.prune(appIds({"alpha", "bravo", "app0"}), keep, ask, &a, plans);
+            }
+            CHECK(s == Status::PruneUnavailable);
+            CHECK(a.calls == 0 && plans.empty());
+            CHECK(reads == 0 && listings == 0);
+        }
+        CHECK(removes == 0);
+        CHECK(snap.same(w));
+        if (g_failures != before) std::fprintf(stderr, "    (case: %s)\n", c.name);
+    }
+    World w;
+    std::vector<PrunePlan> plans;
+    Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+    e.load();
+    CHECK(e.prune(appIds({"alpha"}), 2, nullptr, nullptr, plans) == Status::BadRequest);
+    CHECK(std::strlen(statusText(Status::PruneUnavailable)) > 0);
+}
+
 #define LC_SAFETY_TESTS                                                                                      \
     T(test_a_stuck_keep_switch_never_gives_its_data_away),                                                   \
         T(test_a_keep_switch_stuck_on_a_missing_package_or_card_keeps_its_data),                             \
@@ -717,4 +870,5 @@ static void test_every_cut_while_enabling_then_a_target_run_keeps_its_data() {
         T(test_another_apps_image_with_the_magic_is_never_taken_as_the_target),                              \
         T(test_a_verified_target_failing_its_check_after_it_ran_is_left_as_it_is),                           \
         T(test_a_cut_discard_after_the_target_ran_never_redoes_its_data),                                    \
-        T(test_every_cut_while_enabling_then_a_target_run_keeps_its_data),
+        T(test_every_cut_while_enabling_then_a_target_run_keeps_its_data),                                   \
+        T(test_prune_is_refused_before_it_touches_the_card),
