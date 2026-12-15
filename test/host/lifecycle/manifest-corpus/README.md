@@ -13,10 +13,12 @@ hex; `-` for a refused file) and what the case pins. Verdicts:
 - `refuse`: it does not load.
 
 Identical copies of this directory are kept wherever a reader is tested against it. `SHA256SUMS`
-lists the digest of every other file here; each test checks the files against it and pins the
-digest of `SHA256SUMS` itself, so two copies are the same when their pins are. `.gitattributes`
-keeps Git from converting line ends in these files (some cases are CRLF on purpose).
+lists the digest of every other file here, in byte order; each test checks the files against it
+and pins the digest of `SHA256SUMS` itself. A test checks only its own copy: two copies are the same
+when their pins are equal, which no test compares, so compare them whenever a copy changes.
+`.gitattributes` keeps Git from converting line ends in these files (some cases are CRLF on purpose).
 
-To change the corpus, change one copy, then in it run `shasum -a 256 $(ls -A | grep -v
-'^SHA256SUMS$') > SHA256SUMS`, copy the whole directory over the other copy, and set the pin in
-both tests to the output of `shasum -a 256 SHA256SUMS`. Every test then checks the same bytes.
+To change the corpus, change one copy, then in it run
+`LC_ALL=C ls -A | grep -vx SHA256SUMS | xargs shasum -a 256 > SHA256SUMS` (`LC_ALL=C` keeps byte
+order in any locale), copy the whole directory over the other copy, and set the pin in both tests
+to the output of `shasum -a 256 SHA256SUMS`. Every test then checks the same bytes.

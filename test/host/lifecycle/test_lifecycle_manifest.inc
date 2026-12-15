@@ -7,9 +7,10 @@
 #include <set>
 #include <sstream>
 
-// The digest of manifest-corpus/SHA256SUMS. Another copy of the corpus is the same when its pin is.
+// The digest of manifest-corpus/SHA256SUMS. Another copy of the corpus is the same when its pin is
+// equal; no test compares the two, so compare them whenever either changes (see the README there).
 static const std::string kManifestCorpusSums =
-    "51ddd23826da731dee990baf072f108f6e52bd30a7fc87a84ad0f4c8ff5da80e";
+    "c8703e1f1646e408b399c244ff54b1cde5ae84cd7b82d8e4ad866a8a202868a8";
 
 static std::string corpusPath(const std::string &name) {
     std::string self = __FILE__; // run.sh compiles this file by its absolute path
