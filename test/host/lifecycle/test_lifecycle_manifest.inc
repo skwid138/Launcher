@@ -1,0 +1,154 @@
+// Manifest strictness: the shared corpus in manifest-corpus/ (see its README.md) through the device's
+// own loader, and the rules it pins. A manifest is refused unless it is exactly one RFC 8259 JSON
+// object in valid UTF-8, with no NUL, no unpaired surrogate and no repeated key: a lenient read of
+// anything else could differ from what a strict host checker approved.
+#include <dirent.h>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+// The digest of manifest-corpus/SHA256SUMS. Another copy of the corpus is the same when its pin is.
+static const std::string kManifestCorpusSums =
+    "debc847e7507f5db9e6b9560685955815eab7f63a17ad0cbc5bd78da08e0b109";
+
+static std::string corpusPath(const std::string &name) {
+    std::string self = __FILE__; // run.sh compiles this file by its absolute path
+    return self.substr(0, self.rfind('/') + 1) + "manifest-corpus/" + name;
+}
+
+static bool readCorpusFile(const std::string &name, std::string &out) {
+    std::ifstream f(corpusPath(name), std::ios::binary);
+    if (!f) return false;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+static std::string digestOf(const std::string &bytes) {
+    return hex(sha(std::vector<uint8_t>(bytes.begin(), bytes.end())));
+}
+
+static std::vector<std::string> splitOn(const std::string &s, char sep) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    for (size_t next; (next = s.find(sep, at)) != std::string::npos; at = next + 1)
+        out.push_back(s.substr(at, next - at));
+    out.push_back(s.substr(at));
+    return out;
+}
+
+static std::string hexOf(const char *s) {
+    static const char *h = "0123456789abcdef";
+    std::string out;
+    for (; *s; ++s) {
+        out += h[uint8_t(*s) >> 4];
+        out += h[uint8_t(*s) & 15];
+    }
+    return out;
+}
+
+static Region managedDataRegion() {
+    const Policy &p = cardputerAdvPolicy();
+    for (size_t i = 0; i < p.count; ++i)
+        if (p.regions[i].role == Role::ManagedData) return p.regions[i];
+    throw "no managed data region";
+}
+
+static void test_the_manifest_corpus_is_intact() {
+    std::string sums;
+    CHECK(readCorpusFile("SHA256SUMS", sums));
+    CHECK(digestOf(sums) == kManifestCorpusSums);
+    std::set<std::string> listed{"SHA256SUMS"};
+    for (const std::string &line : splitOn(sums, '\n')) {
+        if (line.empty()) continue;
+        CHECK(line.size() > 66 && line.compare(64, 2, "  ") == 0);
+        std::string name = line.substr(66), bytes;
+        CHECK(readCorpusFile(name, bytes));
+        if (digestOf(bytes) != line.substr(0, 64))
+            std::fprintf(stderr, "  corpus file changed: %s\n", name.c_str());
+        CHECK(digestOf(bytes) == line.substr(0, 64));
+        listed.insert(name);
+    }
+    // Every file in the directory is listed, so nothing in it goes unchecked.
+    std::set<std::string> present;
+    DIR *d = opendir(corpusPath("").c_str());
+    CHECK(d != nullptr);
+    for (dirent *e; d && (e = readdir(d));)
+        if (std::strcmp(e->d_name, ".") && std::strcmp(e->d_name, "..")) present.insert(e->d_name);
+    if (d) closedir(d);
+    CHECK(present == listed);
+}
+
+static void test_the_manifest_loader_gives_every_corpus_verdict() {
+    std::string table;
+    CHECK(readCorpusFile("cases.tsv", table));
+    const Region data = managedDataRegion();
+    size_t cases = 0, refused = 0, admitted_ = 0;
+    std::set<std::string> seen;
+    for (const std::string &line : splitOn(table, '\n')) {
+        if (line.empty() || line[0] == '#') continue;
+        std::vector<std::string> f = splitOn(line, '\t');
+        CHECK_EQ(f.size(), size_t(5));
+        if (f.size() != 5) continue;
+        const std::string &file = f[0], &dir = f[1], &verdict = f[2], &name = f[3];
+        CHECK(seen.insert(file).second);
+        CHECK(verdict == "admit" || verdict == "load" || verdict == "refuse");
+        std::string bytes;
+        CHECK(readCorpusFile(file, bytes));
+        FakeSd sd;
+        sd.files["/lc/pkg/" + dir + "/manifest.json"] = std::vector<uint8_t>(bytes.begin(), bytes.end());
+        Sha256 hasher;
+        Library lib(sd, hasher);
+        Manifest m;
+        const Status s = lib.loadManifest(dir.c_str(), m);
+        const bool loads = s == Status::Ok;
+        const bool admits = loads && admitted(m) && dataShapeMatches(m, data);
+        const char *got = !loads ? "refuse" : admits ? "admit" : "load";
+        if (verdict != got)
+            std::fprintf(stderr, "  %s: %s, expected %s\n", file.c_str(), got, verdict.c_str());
+        CHECK(verdict == got);
+        if (loads) CHECK(hexOf(m.name) == name);
+        ++cases;
+        refused += !loads;
+        admitted_ += admits;
+    }
+    // Every case file is in the table (the corpus's own files aside).
+    std::string sums;
+    CHECK(readCorpusFile("SHA256SUMS", sums));
+    for (const std::string &line : splitOn(sums, '\n')) {
+        if (line.size() <= 66) continue;
+        const std::string name = line.substr(66);
+        const bool own = name == "README.md" || name == "cases.tsv" || name == ".gitattributes";
+        if (!own) CHECK(seen.count(name) == 1);
+    }
+    CHECK(cases >= 70 && refused >= 50 && admitted_ >= 10);
+}
+
+// What the corpus can't show by itself: the refusals are parseManifest's own, not the loader's.
+static void test_parse_manifest_refuses_ambiguous_text_itself() {
+    World w;
+    Manifest m;
+    const std::string j = manifestJson(w.pkgs["alpha"]);
+    auto parses = [&](const std::string &text) {
+        return parseManifest(text.data(), text.size(), "alpha", m) == Status::Ok;
+    };
+    CHECK(parses(j));
+    CHECK(parses(" \t\r\n" + j + "\r\n"));
+    CHECK(!parses(j + "x"));
+    CHECK(!parses(j + std::string(1, '\0')));                   // the length counts, not the NUL
+    CHECK(!parses(j.substr(0, j.size() - 1)));                  // cut before its last brace
+    std::string dup = j;
+    dup.insert(dup.find("\"fs_only\""), "\"fs_only\":false,"); // the last copy would admit
+    CHECK(!parses(dup));
+    std::string nul = j;
+    nul.insert(nul.find("\"nvs_state\""), "\"nvs_state\\u0000\":true,");
+    CHECK(!parses(nul));
+    std::string deep = j;
+    deep.replace(deep.find("\"1.0\""), 5, std::string(40, '[') + std::string(40, ']'));
+    CHECK(!parses(deep)); // too deep for the scan as for ArduinoJson; refused either way
+}
+
+#define LC_MANIFEST_TESTS                                                                                    \
+    T(test_the_manifest_corpus_is_intact), T(test_the_manifest_loader_gives_every_corpus_verdict),           \
+        T(test_parse_manifest_refuses_ambiguous_text_itself),

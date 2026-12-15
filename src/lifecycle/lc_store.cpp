@@ -96,6 +96,168 @@ private:
     size_t pos_ = 0;
 };
 
+// Strict text for manifests. ArduinoJson reads more than RFC 8259 JSON, and reads some of it
+// differently from a strict reader: it accepts single quotes, unquoted keys, "+1", "01", raw
+// control characters, invalid UTF-8 and anything after the first value; "\u0000" puts a NUL in a
+// string (which every strlen then cuts); an unpaired surrogate escape is dropped or read as another
+// character; a repeated key keeps its last value. So a manifest is scanned first and refused
+// unless it is one strict JSON object: the loader then reads what a strict checker approved.
+
+// The length of the UTF-8 sequence at s[0..n), or 0 when it is not the shortest form of a scalar
+// value (overlong forms, surrogates, code points above U+10FFFF and cut sequences are refused).
+size_t utf8Length(const uint8_t *s, size_t n) {
+    const uint8_t c = s[0];
+    if (c < 0x80) return 1;
+    const size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+    if (c < 0xC2 || c > 0xF4 || len > n) return 0;
+    uint32_t cp = c & (0x7F >> len);
+    for (size_t i = 1; i < len; ++i) {
+        if ((s[i] & 0xC0) != 0x80) return 0;
+        cp = cp << 6 | (s[i] & 0x3F);
+    }
+    const bool overlong = (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000);
+    if (overlong || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+    return len;
+}
+
+// The code unit of the "\uXXXX" escape at s[i], or -1 when there is none.
+long escapedUnit(const char *s, size_t n, size_t i) {
+    if (i + 6 > n || s[i] != '\\' || s[i + 1] != 'u') return -1;
+    long v = 0;
+    for (size_t k = i + 2; k < i + 6; ++k) {
+        const char c = s[k];
+        const int x = (c >= '0' && c <= '9')   ? c - '0'
+                      : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+                      : (c >= 'A' && c <= 'F') ? c - 'A' + 10
+                                               : -1;
+        if (x < 0) return -1;
+        v = v * 16 + x;
+    }
+    return v;
+}
+
+// The index just past the string that opens at s[i] (a '"'), or 0 when it is not a strict JSON
+// string: a raw control character, invalid UTF-8, an unknown escape, an escaped NUL or an unpaired
+// surrogate refuses it.
+size_t stringEnd(const char *s, size_t n, size_t i) {
+    for (++i; i < n;) {
+        const uint8_t c = uint8_t(s[i]);
+        if (c == '"') return i + 1;
+        if (c < 0x20) return 0;
+        if (c != '\\') {
+            const size_t len = utf8Length(reinterpret_cast<const uint8_t *>(s) + i, n - i);
+            if (len == 0) return 0;
+            i += len;
+            continue;
+        }
+        if (i + 1 < n && s[i + 1] != '\0' && std::strchr("\"\\/bfnrt", s[i + 1])) {
+            i += 2;
+            continue;
+        }
+        const long u = escapedUnit(s, n, i);
+        if (u <= 0 || (u >= 0xDC00 && u <= 0xDFFF)) return 0; // no NUL, no low surrogate alone
+        i += 6;
+        if (u >= 0xD800 && u <= 0xDBFF) { // a high surrogate: its low half must follow at once
+            const long low = escapedUnit(s, n, i);
+            if (low < 0xDC00 || low > 0xDFFF) return 0;
+            i += 6;
+        }
+    }
+    return 0;
+}
+
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+// The index just past the RFC 8259 number at s[i], or 0 when there is none.
+size_t numberEnd(const char *s, size_t n, size_t i) {
+    if (i < n && s[i] == '-') ++i;
+    if (i >= n || !isDigit(s[i])) return 0;
+    if (s[i++] != '0')
+        while (i < n && isDigit(s[i])) ++i;
+    if (i < n && s[i] == '.') {
+        if (++i >= n || !isDigit(s[i])) return 0;
+        while (i < n && isDigit(s[i])) ++i;
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        if (++i < n && (s[i] == '+' || s[i] == '-')) ++i;
+        if (i >= n || !isDigit(s[i])) return 0;
+        while (i < n && isDigit(s[i])) ++i;
+    }
+    return i;
+}
+
+// The number of keys in s[0..n) (all its objects' together) when it is exactly one strict JSON
+// object, nested at most 32 levels deep, with only JSON whitespace around it; -1 otherwise.
+long strictObjectKeys(const char *s, size_t n) {
+    enum { Value, ValueOrEnd, Key, KeyOrEnd, Colon, Next, Done } want = Value;
+    uint32_t objects = 0; // bit d set: the container at depth d + 1 is an object
+    unsigned depth = 0;
+    long keys = 0;
+    for (size_t i = 0;;) {
+        while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+        if (i == n) return want == Done ? keys : -1;
+        const char c = s[i];
+        const bool inObject = depth > 0 && (objects >> (depth - 1) & 1);
+        size_t end = 0;
+        switch (want) {
+        case Done:
+            return -1; // something after the object
+        case Colon:
+            if (c != ':') return -1;
+            ++i;
+            want = Value;
+            continue;
+        case Key:
+        case KeyOrEnd:
+            if (c == '"') {
+                if ((i = stringEnd(s, n, i)) == 0) return -1;
+                ++keys;
+                want = Colon;
+                continue;
+            }
+            if (want == Key || c != '}') return -1;
+            break; // an empty object closes
+        case Next:
+            if (c == ',') {
+                ++i;
+                want = inObject ? Key : Value;
+                continue;
+            }
+            if (c != (inObject ? '}' : ']')) return -1;
+            break;
+        case Value:
+        case ValueOrEnd:
+            if (want == ValueOrEnd && c == ']') break; // an empty array closes
+            if (depth == 0 && c != '{') return -1;     // the top level is an object
+            if (c == '{' || c == '[') {
+                if (depth == 32) return -1;
+                objects = (objects & ~(uint32_t(1) << depth)) | (uint32_t(c == '{') << depth);
+                ++depth;
+                ++i;
+                want = c == '{' ? KeyOrEnd : ValueOrEnd;
+                continue;
+            }
+            if (c == '"') {
+                end = stringEnd(s, n, i);
+            } else if (c == '-' || isDigit(c)) {
+                end = numberEnd(s, n, i);
+            } else if (c == 't' || c == 'f' || c == 'n') {
+                const char *word = c == 't' ? "true" : c == 'f' ? "false" : "null";
+                const size_t len = std::strlen(word);
+                if (n - i >= len && std::memcmp(s + i, word, len) == 0) end = i + len;
+            }
+            if (end == 0) return -1;
+            i = end;
+            want = Next;
+            continue;
+        }
+        // The innermost container closes.
+        ++i;
+        --depth;
+        want = depth == 0 ? Done : Next;
+    }
+}
+
 const char *const kManifestKeys[] = {"schema", "app_id", "name", "version", "image", "data", "admission"};
 const char *const kImageKeys[] = {"file", "size", "sha256"};
 const char *const kDataKeys[] = {"label", "subtype", "size", "fs", "format"};
@@ -153,6 +315,8 @@ void digestToHex(const Digest &d, char out[65]) {
 
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &m) {
     std::memset(&m, 0, sizeof m);
+    const long keys = strictObjectKeys(json, len);
+    if (keys < 0) return Status::ManifestInvalid;
     JsonDocument doc;
     if (deserializeJson(doc, json, len)) return Status::ManifestInvalid;
     JsonObjectConst root = doc.as<JsonObjectConst>();
@@ -182,7 +346,11 @@ Status parseManifest(const char *json, size_t len, const char *app, Manifest &m)
               m.format.set(format) && getBool(adm["fs_only"], m.fsOnly) &&
               getBool(adm["nvs_state"], m.nvsState) && getBool(adm["raw_flash"], m.rawFlash) &&
               getBool(adm["self_update"], m.selfUpdate);
-    if (!ok) return Status::ManifestInvalid;
+    // Every key of the four objects is required and no other is allowed, so a manifest names each
+    // exactly once: more keys in the text means a repeated one (ArduinoJson keeps only its last).
+    const size_t members = LC_COUNT(kManifestKeys) + LC_COUNT(kImageKeys) + LC_COUNT(kDataKeys) +
+                           LC_COUNT(kAdmissionKeys);
+    if (!ok || size_t(keys) != members) return Status::ManifestInvalid;
     m.dataSubtype = uint8_t(subtype);
     // The directory name is the identity the caller asked for; the file must agree.
     if (!m.app.equals(app)) return Status::ManifestInvalid;
