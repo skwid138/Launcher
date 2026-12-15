@@ -261,16 +261,35 @@ bool Engine::slotImageIs(const Digest &image, uint32_t size) {
            d == image;
 }
 
+// As slotImageIs, but tells "not the image" (`same` false) from "couldn't be read or hashed"
+// (returns false), which is no evidence either way.
+bool Engine::imageIs(const Digest &image, uint32_t size, bool &same) {
+    same = false;
+    if (!size || size > layout_.app.size) return true;
+    Digest d;
+    if (!hashRange(layout_.app.offset, size, &kMagic, 1, d)) return false;
+    same = d == image;
+    return true;
+}
+
 bool Engine::eraseRange(uint32_t addr, uint32_t len) { return flash_.erase(addr, roundUp(len)); }
 
 bool Engine::allFF(uint32_t addr, uint32_t len) {
+    bool ff = false;
+    return readsAllFF(addr, len, ff) && ff;
+}
+
+// Whether [addr, addr+len) reads all 0xFF (`ff`); false when it couldn't be read.
+bool Engine::readsAllFF(uint32_t addr, uint32_t len, bool &ff) {
+    ff = false;
     auto buf = sectorBuffer();
     if (!buf) return false;
     for (uint32_t done = 0; done < len; done += kSector) {
         if (!flash_.read(addr + done, buf.get(), kSector)) return false;
         for (uint32_t i = 0; i < kSector; ++i)
-            if (buf[i] != 0xFF) return false;
+            if (buf[i] != 0xFF) return true;
     }
+    ff = true;
     return true;
 }
 
@@ -401,17 +420,23 @@ Status Engine::slotHolds(const AppId &app, const Digest &image, uint32_t size) {
     return d == image ? Status::Ok : Status::OwnerUnknown;
 }
 
-// The data the target will boot on is what the owner chose: the pinned copy, a blank partition,
-// or (keep) its own. Checked again right before enabling, which may be in a later boot.
-bool Engine::dataAsChosen() {
+// Whether the data the target will boot on is what the owner chose (`asChosen`): the pinned
+// copy, a blank partition, or (keep) its own. Checked again right before enabling, which may be
+// in a later boot. False when the data couldn't be read or hashed: no evidence of a change.
+bool Engine::dataIsAsChosen(bool &asChosen) {
     const Region &d = layout_.data;
     Digest have;
+    asChosen = false;
     switch (rec_.op.choice) {
-        case Choice::Fresh: return allFF(d.offset, d.size);
+        case Choice::Fresh: return readsAllFF(d.offset, d.size, asChosen);
         case Choice::Restore:
-            return hashRange(d.offset, d.size, nullptr, 0, have) && have == rec_.op.restore.sha;
-        case Choice::Keep: return rec_.data.state == DataState::Owned && rec_.data.owner == rec_.op.target;
-        default: return false;
+            if (!hashRange(d.offset, d.size, nullptr, 0, have)) return false;
+            asChosen = have == rec_.op.restore.sha;
+            return true;
+        case Choice::Keep:
+            asChosen = rec_.data.state == DataState::Owned && rec_.data.owner == rec_.op.target;
+            return true;
+        default: return true;
     }
 }
 
@@ -735,40 +760,71 @@ Status Engine::writing() {
 }
 
 Status Engine::enabling() {
-    if (classify(rec_.op.targetImage, rec_.op.targetImageSize) != Gate::Enabled) {
-        // The data may have changed since Writing verified it (this can be a later boot).
-        if (!dataAsChosen()) {
-            Status d = disableImage();
-            if (d != Status::Ok) return d;
-            rec_.op.phase = Phase::Writing;
-            rec_.slot.state = SlotState::InFlux;
-            if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
-            return commit() ? Status::Ok : Status::RecordWriteFailed;
-        }
-        uint8_t head = 0;
-        if (!imageHead(head)) return Status::FlashError;
-        Status s = Status::VerifyFailed;
-        // Enabling needs the held image verified now (Pending, or a torn enable over it).
-        const bool held =
-            (head & kMagic) == kMagic && slotImageIs(rec_.op.targetImage, rec_.op.targetImageSize);
-        if (held) s = enableImage(rec_.op.target, rec_.op.targetImage, rec_.op.targetImageSize);
-        if (s == Status::PrepareFailed) return s; // still held and verified: retry later
-        if (s != Status::Ok) {
-            // Not bootable as recorded: disable, and rewrite it from the package. A held image
-            // that verified but failed the bootloader's check stops here for the owner to see.
-            Status d = disableImage();
-            if (d != Status::Ok) return d;
-            rec_.op.phase = Phase::Writing;
-            rec_.slot.state = SlotState::InFlux;
-            // Writing may erase or rewrite a Fresh or Restore switch's data, so it is the
-            // switch's own work again, not the target's state: it read exactly as chosen above,
-            // and the image is disabled. Freeing the slot then frees it, as from any Writing
-            // (never a torn copy kept and later captured as the target's newest).
-            if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
-            if (!commit()) return Status::RecordWriteFailed;
-            return held ? s : Status::Ok;
-        }
+    if (classify(rec_.op.targetImage, rec_.op.targetImageSize) == Gate::Enabled) return finish();
+    uint8_t head = 0;
+    if (!imageHead(head)) return Status::FlashError;
+    bool same = false, asChosen = false;
+    // A failed read or hash shows nothing: change nothing.
+    if (!imageIs(rec_.op.targetImage, rec_.op.targetImageSize, same) || !dataIsAsChosen(asChosen))
+        return Status::FlashError;
+    // The magic has never been complete only while the first byte reads 0xFF or a torn enable
+    // over it (every bit of 0xE9 still set, and more: programming only clears bits). Anything
+    // else is 0xE9 or a disable that cleared bits of it: a software reset may have started the
+    // target, which then writes its own data. A Keep step never writes the data, so it goes on
+    // as before; a Fresh or Restore step is never redone over data the target may have written.
+    const bool neverEnabled = (head & kMagic) == kMagic && head != kMagic;
+    if (!neverEnabled && rec_.op.choice != Choice::Keep) {
+        if (head == kMagic && same && check_.bootable(layout_.app.offset, layout_.app.size)) return finish();
+        if (!asChosen) return keepTargetsData(head, same);
+        // The data still reads exactly as chosen: whatever ran left it so, the data step writes
+        // nothing, and the image may be rewritten as below.
+    } else if (!asChosen) {
+        // The data changed since Writing verified it (this can be a later boot), and the target
+        // has not run on it: it is written again.
+        Status d = disableImage();
+        if (d != Status::Ok) return d;
+        rec_.op.phase = Phase::Writing;
+        rec_.slot.state = SlotState::InFlux;
+        if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
+        return commit() ? Status::Ok : Status::RecordWriteFailed;
     }
+    Status s = Status::VerifyFailed;
+    // Enabling needs the held image verified now (Pending, or a torn enable over it).
+    const bool held = (head & kMagic) == kMagic && same;
+    if (held) s = enableImage(rec_.op.target, rec_.op.targetImage, rec_.op.targetImageSize);
+    if (s == Status::PrepareFailed) return s; // still held and verified: retry later
+    if (s == Status::Ok) return finish();
+    // Not bootable as recorded: disable, and rewrite it from the package. A held image that
+    // verified but failed the bootloader's check stops here for the owner to see. If enableImage
+    // set the magic, it disabled the image again in this same call: a reset in between would
+    // have ended the call before this record write, so the target has not run.
+    Status d = disableImage();
+    if (d != Status::Ok) return d;
+    rec_.op.phase = Phase::Writing;
+    rec_.slot.state = SlotState::InFlux;
+    // Writing may erase or rewrite a Fresh or Restore switch's data, so it is the switch's own
+    // work again, not the target's state: it read exactly as chosen above, and the image is
+    // disabled. Freeing the slot then frees it, as from any Writing (never a torn copy kept and
+    // later captured as the target's newest).
+    if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
+    if (!commit()) return Status::RecordWriteFailed;
+    return held ? s : Status::Ok;
+}
+
+// A Fresh or Restore target whose magic is or was complete, over data that no longer reads as
+// chosen (enabling()): the target may have written it. Stop with the data as it is, never back
+// to Writing, which would erase (Fresh) or roll back (Restore) it. An image other than the
+// verified target that carries the magic is disabled so it can't start; the verified target is
+// left as it is (a later Resume checks it again).
+Status Engine::keepTargetsData(uint8_t head, bool same) {
+    if (head == kMagic && !same) {
+        Status d = disableImage();
+        if (d != Status::Ok) return d;
+    }
+    return Status::TargetMayHaveRun;
+}
+
+Status Engine::finish() {
     std::memset(&rec_.op, 0, sizeof rec_.op); // operation done; ownership and marks stay
     return commit() ? Status::Ok : Status::RecordWriteFailed;
 }
@@ -986,6 +1042,7 @@ const char *statusText(Status s) {
         case Status::OutgoingPackageUnavailable: return "Outgoing package missing";
         case Status::PrepareFailed: return "Launcher state update failed";
         case Status::NoProgress: return "Stopped: no progress";
+        case Status::TargetMayHaveRun: return "Target may have run: data kept, free the slot";
         case Status::DataNotSaved: return "Data not saved: free the slot, then switch";
         case Status::Declined: return "Nothing removed";
         case Status::PruneIncomplete: return "Some copies remain";

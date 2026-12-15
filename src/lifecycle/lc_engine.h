@@ -20,7 +20,13 @@
 //   Enabling  the record names the target as owner of both; the data is checked again, the
 //             magic byte is programmed 0xFF -> 0xE9 last, and the image must then pass the full
 //             digest and the bootloader's own check, or it is disabled again; then the
-//             operation is cleared.
+//             operation is cleared. Once the magic is, or was, 0xE9 a software reset may have
+//             started the target, which then writes its own data: from there a Fresh or Restore
+//             data step is never redone over data that no longer reads as chosen. Resume finishes
+//             on a verified, bootable target, rewrites the image only while the data still reads
+//             exactly as chosen, and otherwise stops with the data as it is (TargetMayHaveRun; a
+//             failed read or hash changes nothing). Freeing the slot then keeps the data as the
+//             target's.
 //
 // Image gate states (classify()), relative to an expected image (digest D, length L):
 //   Enabled   first byte 0xE9, SHA-256 of the slot's first L bytes = D, and the bootloader's own
@@ -169,6 +175,8 @@ private:
     Status toWriting();
     Status writing();
     Status enabling();
+    Status keepTargetsData(uint8_t head, bool same);
+    Status finish();
     bool commit();
     bool needsSave() const;
     const GenRef *latestOf(const char *app) const;
@@ -176,16 +184,18 @@ private:
     uint32_t reserveGeneration(const char *app);
     bool latestHolds(const Digest &live);
     bool roomForCopy();
-    bool dataAsChosen();
+    bool dataIsAsChosen(bool &asChosen);
     Status slotHolds(const AppId &app, const Digest &image, uint32_t size);
     PruneResult removeItem(const char *app, const PruneItem &item);
 
     bool imageHead(uint8_t &head);
     bool hashRange(uint32_t addr, uint32_t len, const uint8_t *header, size_t headerLen, Digest &out);
     bool slotImageIs(const Digest &image, uint32_t size);
+    bool imageIs(const Digest &image, uint32_t size, bool &same);
     Status enableImage(const AppId &app, const Digest &image, uint32_t size);
     bool eraseRange(uint32_t addr, uint32_t len);
     bool allFF(uint32_t addr, uint32_t len);
+    bool readsAllFF(uint32_t addr, uint32_t len, bool &ff);
     Status disableImage();
     Status writeImage(Manifest &m);
     Status
