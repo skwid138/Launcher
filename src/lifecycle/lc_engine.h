@@ -103,9 +103,11 @@ public:
     // names an owner for keeps that owner: it can be the owner's only copy of its newest state (a
     // Keep switch never captures it, a target that ran wrote its own, a save of this boot hasn't
     // passed the barrier), so only a later switch overwrites it, after capturing it under the
-    // barrier. Data in flux (a Fresh or Restore target being written) has no owner yet and is
-    // freed; the outgoing data then already has a copy past the barrier. On a blank record the
-    // data is freed too: no owner was ever recorded.
+    // barrier. Data in flux (a Fresh or Restore target being written, or enabled but never
+    // started: its magic never complete) has no owner yet and is freed; the outgoing data then
+    // already has a copy past the barrier. On a blank record the data is freed too: no owner was
+    // ever recorded. Refused (OwnerUnknown), changing nothing, while nothing is pending and the
+    // slot no longer holds the data's owner: nothing vouches for whose data it is.
     Status discard();
 
     // A verified copy of the data owner's live data; `gen` receives its generation.

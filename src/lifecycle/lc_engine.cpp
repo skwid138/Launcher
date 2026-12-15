@@ -470,19 +470,37 @@ Status Engine::discard() {
     } else if (state_ != RecordLoad::Blank) {
         return ready();
     }
+    // Owned data keeps its owner (lc_engine.h): freeing it here would let the next switch erase
+    // it with no capture and no barrier, though it may be the only copy (a stuck Keep switch, a
+    // save of this boot, a target that ran in Enabling).
+    bool keepData = state_ == RecordLoad::Ok && rec_.data.state == DataState::Owned;
+    if (keepData && !rec_.pending() && rec_.slot.state == SlotState::Installed) {
+        // A slot that no longer holds the data's owner (written outside the record,
+        // skwid138/cardputer-lab#77) leaves nothing to vouch for whose data it is: kept, it would
+        // be captured as the owner's newest copy; freed, it may be the owner's only one. Refused,
+        // with nothing changed, as save and switch refuse it.
+        if (rec_.slot.app != rec_.data.owner) return Status::OwnerUnknown;
+        Status h = slotHolds(rec_.slot.app, rec_.slot.image, rec_.slot.imageSize);
+        if (h != Status::Ok) return h;
+    }
+    if (keepData && rec_.pending() && rec_.op.phase == Phase::Enabling && rec_.op.choice != Choice::Keep) {
+        // A Fresh or Restore target whose magic was never complete never ran: its data is the
+        // switch's own work, freed as from Writing (kept, it would become the target's newest
+        // copy at the next switch). Read before the disable below clears the head.
+        uint8_t head = 0;
+        if (!imageHead(head)) return Status::FlashError;
+        if ((head & kMagic) == kMagic && head != kMagic) keepData = false;
+    }
     Status s = disableImage();
     if (s != Status::Ok) return s;
     if (state_ == RecordLoad::Blank) {
         clearRecord(rec_);
         rec_.nextGen = 1;
     }
-    // The slot becomes free; saved copies and their latest marks stay. Owned data keeps its owner
-    // (lc_engine.h): freeing it here would let the next switch erase it with no capture and no
-    // barrier, though it may be the only copy (a stuck Keep switch, a save of this boot, a target
-    // that ran in Enabling).
+    // The slot becomes free; saved copies and their latest marks stay.
     std::memset(&rec_.op, 0, sizeof rec_.op);
     std::memset(&rec_.slot, 0, sizeof rec_.slot);
-    if (rec_.data.state != DataState::Owned) std::memset(&rec_.data, 0, sizeof rec_.data);
+    if (!keepData) std::memset(&rec_.data, 0, sizeof rec_.data);
     if (!commit()) return Status::RecordWriteFailed;
     state_ = RecordLoad::Ok;
     return Status::Ok;

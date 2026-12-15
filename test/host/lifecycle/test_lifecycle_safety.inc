@@ -91,6 +91,22 @@ static bool enablingWithTheMagicSet(World &out, Choice c, std::vector<uint8_t> &
     }
 }
 
+// The switch from beforeTheLastStep with `c`, its last step run with Launcher's pre-enable hook
+// failing: Enabling recorded, the image held (magic never programmed), bravo never started.
+static World heldAtEnabling(Choice c, std::vector<uint8_t> &chosen) {
+    World w = beforeTheLastStep(c, chosen);
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        e.onEnable([](const char *, void *) { return false; }, nullptr);
+        const Status s = c == Choice::Fresh ? e.resume() : e.beginSwitch({"bravo", Choice::Restore, 0});
+        CHECK(s == Status::PrepareFailed);
+    }
+    w.reboot();
+    CHECK(recordOf(w).op.phase == Phase::Enabling && w.head() == 0xFF && w.data() == chosen);
+    return w;
+}
+
 // A software reset boots the enabled slot (otadata still selects it) and the target writes its
 // data; then the owner power-cycles into Launcher, where the switch is still pending.
 static std::vector<uint8_t> targetRuns(World &w, uint32_t seed) {
@@ -286,6 +302,67 @@ static void test_freeing_a_stuck_restore_switch_never_keeps_torn_data() {
     CHECK(w.sd.files == files && markOf(recordOf(w), "bravo") == mark);
     CHECK(switchTo(w, "bravo", Choice::Restore) == Status::Ok);
     CHECK(w.data() == saved && launchable(w));
+}
+
+// A slot that no longer holds the data's recorded owner (another app written outside the record):
+// freeing it is refused like save and switch, with nothing changed, so another app's data is never
+// captured as the owner's newest copy. Once the slot holds the owner again, freeing it works.
+static void test_freeing_a_slot_holding_another_app_is_refused() {
+    World w;
+    adopt(w, "alpha");
+    w.run("alpha", 2);
+    saveNow(w);
+    w.reboot();
+    const std::vector<uint8_t> alphaSlot(w.flash.mem.begin() + kApp, w.flash.mem.begin() + kApp + kAppSize);
+    w.installRaw("bravo");
+    w.setData(pattern(777, kDataSize));
+    const Snapshot snap(w);
+    CHECK(discardNow(w) == Status::OwnerUnknown);
+    CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::OwnerUnknown);
+    CHECK(snap.same(w));
+    std::copy(alphaSlot.begin(), alphaSlot.end(), w.flash.mem.begin() + kApp); // the owner's image back
+    CHECK(discardNow(w) == Status::Ok);
+    CHECK(dataOwnedBy(w, "alpha") && !launchable(w));
+}
+
+// Freeing the slot of a Fresh or Restore switch held in Enabling, its magic never programmed: the
+// target never ran, so its data is the switch's own and is freed. The target's latest mark stays
+// on its saved state, and no copy of the chosen data is taken. A held Keep switch's data is the
+// app's live data and keeps its owner.
+static void test_freeing_a_switch_that_never_started_its_target_frees_only_its_own_data() {
+    for (Choice c : {Choice::Fresh, Choice::Restore}) {
+        std::vector<uint8_t> chosen;
+        World w = heldAtEnabling(c, chosen);
+        const std::vector<uint8_t> saved = c == Choice::Restore ? chosen : std::vector<uint8_t>{};
+        CHECK(discardNow(w) == Status::Ok);
+        const Record r = recordOf(w);
+        CHECK(!r.pending() && r.data.state == DataState::Empty && r.slot.state == SlotState::Empty);
+        const auto files = w.sd.files;
+        CHECK(switchTo(w, "alpha", Choice::Restore) == Status::Ok);
+        CHECK(w.sd.files == files);
+        if (c == Choice::Restore) {
+            w.reboot();
+            CHECK(switchTo(w, "bravo", Choice::Restore) == Status::Ok); // its latest copy
+            CHECK(w.data() == saved && launchable(w));
+        }
+    }
+    World w;
+    adopt(w, "alpha");
+    w.run("alpha", 2);
+    const std::vector<uint8_t> newest = w.latest["alpha"];
+    w.reboot();
+    w.addPackage("alpha", 0x2200, "alpha-lfs-1");
+    {
+        Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
+        e.load();
+        e.onEnable([](const char *, void *) { return false; }, nullptr);
+        CHECK(e.beginSwitch({"alpha", Choice::Keep, 0}) == Status::PrepareFailed);
+    }
+    CHECK(recordOf(w).op.phase == Phase::Enabling && w.head() == 0xFF);
+    CHECK(discardNow(w) == Status::Ok);
+    CHECK(dataOwnedBy(w, "alpha") && w.data() == newest);
+    CHECK(switchTo(w, "bravo", Choice::Fresh) == Status::Ok);
+    CHECK(w.sdHasCopy("alpha", newest));
 }
 
 // Freeing the slot of a switch whose target may have run keeps the target's data as its own.
@@ -858,6 +935,8 @@ static void test_prune_is_refused_before_it_touches_the_card() {
         T(test_a_failed_record_write_while_freeing_keeps_the_switch_recorded),                               \
         T(test_freeing_a_stuck_fresh_switch_frees_only_its_partial_data),                                    \
         T(test_freeing_a_stuck_restore_switch_never_keeps_torn_data),                                        \
+        T(test_freeing_a_slot_holding_another_app_is_refused),                                               \
+        T(test_freeing_a_switch_that_never_started_its_target_frees_only_its_own_data),                      \
         T(test_freeing_the_slot_after_the_target_ran_keeps_the_targets_data),                                \
         T(test_save_then_free_then_switch_still_waits_for_the_barrier),                                      \
         T(test_a_reboot_without_a_power_cycle_after_a_save_is_not_the_barrier),                              \
