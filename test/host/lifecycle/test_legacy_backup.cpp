@@ -4,6 +4,7 @@
 // flash or the card, and still work on an unmanaged device.
 #include "SD.h"
 #include "backup_manager.h"
+#include "deadline.h"
 #include "display.h"
 #include "esp_flash.h"
 #include "lc_guard.h"
@@ -199,6 +200,7 @@ static void test_an_uninitialised_fence_refuses() {
 }
 
 int main() {
+    if (!armDeadline()) return 2;
     struct {
         const char *name;
         void (*fn)();

@@ -3,6 +3,7 @@
 // lab's Python fault model (skwid138/cardputer-lab, research/guest-environments/lifecycle) is a
 // separate, model-only artefact; the tests named after its counterexamples re-establish each property against
 // this code.
+#include "deadline.h"
 #include "fakes.h"
 #include "lc_choices.h"
 #include "lc_engine.h"
@@ -646,6 +647,7 @@ static void test_app_ids_follow_the_lab_manifest_rule() {
 
 // Each part uses helpers from the ones before it: keep this order.
 // clang-format off
+#include "test_lifecycle_manifest.inc"
 #include "test_lifecycle_flows.inc"
 #include "test_lifecycle_faults.inc"
 #include "test_lifecycle_guard.inc"
@@ -662,6 +664,7 @@ static const std::string kRecordCopyDigest =
 #include "test_lifecycle_generations.inc"
 
 int main() {
+    if (!armDeadline()) return 2;
     struct {
         const char *name;
         void (*fn)();
@@ -677,6 +680,7 @@ int main() {
         T(test_manifest_parses_and_admits),
         T(test_manifest_refusals),
         T(test_app_ids_follow_the_lab_manifest_rule),
+        LC_MANIFEST_TESTS
         LC_FLOW_TESTS LC_FAULT_TESTS LC_GUARD_TESTS LC_GATE_TESTS LC_REVIEW_TESTS LC_PRUNE_TESTS
             LC_GENERATION_TESTS
 #undef T
