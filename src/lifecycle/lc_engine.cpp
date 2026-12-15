@@ -798,9 +798,14 @@ Status Engine::enabling() {
         // nothing, and the image may be rewritten as below.
     } else if (!asChosen) {
         // The data changed since Writing verified it (this can be a later boot), and the target
-        // has not run on it: it is written again.
-        Status d = disableImage();
-        if (d != Status::Ok) return d;
+        // has not run on it: it is written again. An image whose magic was never complete can't
+        // start, and writing() disables anything not held, so the record goes first: disabling
+        // first would leave a cleared head under Enabling at a cut, which reads as "may have
+        // run". A Keep target's magic may be complete: it is disabled first.
+        if (!neverEnabled) {
+            Status d = disableImage();
+            if (d != Status::Ok) return d;
+        }
         rec_.op.phase = Phase::Writing;
         rec_.slot.state = SlotState::InFlux;
         if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;

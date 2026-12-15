@@ -635,6 +635,51 @@ static void test_a_failed_read_while_enabling_changes_nothing() {
             }
 }
 
+// A held target whose data changed before it was enabled (its magic never complete: 0xFF, or a
+// torn enable with every bit of 0xE9 still set) never ran, so its data is written again: every cut
+// in that step, and a failed record write, resume to the chosen data, never to a stop that keeps
+// the changed data as the target's.
+static void test_a_never_enabled_target_with_changed_data_is_written_again_at_any_cut() {
+    long cuts = 0;
+    for (Choice c : {Choice::Fresh, Choice::Restore}) {
+        std::vector<uint8_t> chosen;
+        const World held = heldAtEnabling(c, chosen);
+        for (uint8_t head : {0xFF, 0xEB, 0xED, 0xEF, 0xF9, 0xFB, 0xFD}) {
+            World base = held;
+            base.flash.mem[kApp] = head;
+            base.flash.mem[kData + 5] ^= 0x5A; // changed outside the engine
+            const std::vector<uint8_t> changed = base.data();
+            auto finishes = [&](World &w, Status s) {
+                for (int i = 0; i < 6 && recordOf(w).pending(); ++i) {
+                    CHECK(s != Status::TargetMayHaveRun);
+                    if (s == Status::TargetMayHaveRun) return;
+                    w.reboot();
+                    s = resumeNow(w);
+                }
+                CHECK(!recordOf(w).pending() && launchable(w) && w.slotApp() == "bravo");
+                CHECK(w.data() == chosen && !w.sdHasCopy("bravo", changed));
+            };
+            for (long k = 0;; ++k) {
+                World w = base;
+                if (!cutDuring(k, [&] { resumeNow(w); })) {
+                    finishes(w, Status::Ok);
+                    break;
+                }
+                ++cuts;
+                w.reboot();
+                finishes(w, resumeNow(w));
+            }
+            World w = base;
+            w.flash.failProgram = [](uint32_t a, size_t) { return a >= kRec && a < kRec + kRecSize; };
+            const Status f = resumeNow(w);
+            w.flash.failProgram = nullptr;
+            CHECK(f == Status::RecordWriteFailed && w.head() == head);
+            finishes(w, resumeNow(w));
+        }
+    }
+    CHECK(cuts > 0);
+}
+
 // An image that no longer verifies with the magic set (a cell that decayed after the target ran):
 // it is disabled so it can't start, the target's data stays as it is, and Resume keeps saying why.
 // Freeing the slot keeps the data as the target's; a switch to it with Keep finishes on it.
@@ -945,6 +990,7 @@ static void test_prune_is_refused_before_it_touches_the_card() {
         T(test_a_failed_hash_after_the_target_ran_never_redoes_its_data),                                    \
         T(test_unreadable_flash_after_the_target_ran_changes_nothing),                                       \
         T(test_a_failed_read_while_enabling_changes_nothing),                                                \
+        T(test_a_never_enabled_target_with_changed_data_is_written_again_at_any_cut),                        \
         T(test_an_unverified_image_after_the_target_ran_is_disabled_and_its_data_kept),                      \
         T(test_another_apps_image_with_the_magic_is_never_taken_as_the_target),                              \
         T(test_a_verified_target_failing_its_check_after_it_ran_is_left_as_it_is),                           \
