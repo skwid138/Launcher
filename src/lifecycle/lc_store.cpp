@@ -316,8 +316,13 @@ void digestToHex(const Digest &d, char out[65]) {
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &m) {
     std::memset(&m, 0, sizeof m);
     if (len > kManifestMax) return Status::ManifestInvalid; // bounds the scan and the document
+    // Every key of the four objects is required and no other is allowed, so a manifest names each
+    // exactly once: more keys in the text means a repeated one (ArduinoJson keeps only its last) or one
+    // not allowed. Any count but that one is refused before ArduinoJson allocates for the text.
     const long keys = strictObjectKeys(json, len);
-    if (keys < 0) return Status::ManifestInvalid;
+    const size_t members = LC_COUNT(kManifestKeys) + LC_COUNT(kImageKeys) + LC_COUNT(kDataKeys) +
+                           LC_COUNT(kAdmissionKeys);
+    if (keys < 0 || size_t(keys) != members) return Status::ManifestInvalid;
     JsonDocument doc;
     if (deserializeJson(doc, json, len)) return Status::ManifestInvalid;
     JsonObjectConst root = doc.as<JsonObjectConst>();
@@ -347,11 +352,7 @@ Status parseManifest(const char *json, size_t len, const char *app, Manifest &m)
               m.format.set(format) && getBool(adm["fs_only"], m.fsOnly) &&
               getBool(adm["nvs_state"], m.nvsState) && getBool(adm["raw_flash"], m.rawFlash) &&
               getBool(adm["self_update"], m.selfUpdate);
-    // Every key of the four objects is required and no other is allowed, so a manifest names each
-    // exactly once: more keys in the text means a repeated one (ArduinoJson keeps only its last).
-    const size_t members = LC_COUNT(kManifestKeys) + LC_COUNT(kImageKeys) + LC_COUNT(kDataKeys) +
-                           LC_COUNT(kAdmissionKeys);
-    if (!ok || size_t(keys) != members) return Status::ManifestInvalid;
+    if (!ok) return Status::ManifestInvalid;
     m.dataSubtype = uint8_t(subtype);
     // The directory name is the identity the caller asked for; the file must agree.
     if (!m.app.equals(app)) return Status::ManifestInvalid;
