@@ -149,6 +149,33 @@ static void test_parse_manifest_refuses_ambiguous_text_itself() {
     CHECK(!parses(deep)); // too deep for the scan as for ArduinoJson; refused either way
 }
 
+// Bounded work whoever the caller is: the length is checked before anything is read, and the scan
+// keeps no stack of its own (one bit per level, 32 levels), so neither size nor nesting can make it
+// recurse or overrun.
+static void test_parse_manifest_bounds_its_input() {
+    World w;
+    Manifest m;
+    const std::string j = manifestJson(w.pkgs["alpha"]);
+    auto parses = [&](const std::string &text) {
+        return parseManifest(text.data(), text.size(), "alpha", m) == Status::Ok;
+    };
+    CHECK(j.size() < kManifestMax);
+    CHECK(parses(j + std::string(kManifestMax - j.size(), ' ')));      // exactly kManifestMax bytes
+    CHECK(!parses(j + std::string(kManifestMax - j.size() + 1, ' '))); // one more
+    // A long text is refused unread: the scan would accept it, so only the length check refuses it.
+    CHECK(!parses(j + std::string(64 * 1024, ' ')));
+    // Nesting at and past the scan's 32 levels, and as deep as the length allows (an overrun of the
+    // level bits is undefined behaviour, which the sanitizers abort on).
+    const size_t deepest = (kManifestMax - (j.size() - 5)) / 2; // as deep as kManifestMax bytes allow
+    CHECK(deepest > 200);
+    for (size_t levels : {size_t(31), size_t(32), size_t(33), size_t(64), deepest}) {
+        std::string deep = j;
+        deep.replace(deep.find("\"1.0\""), 5, std::string(levels, '[') + std::string(levels, ']'));
+        CHECK(deep.size() <= kManifestMax);
+        CHECK(!parses(deep));
+    }
+}
+
 #define LC_MANIFEST_TESTS                                                                                    \
     T(test_the_manifest_corpus_is_intact), T(test_the_manifest_loader_gives_every_corpus_verdict),           \
-        T(test_parse_manifest_refuses_ambiguous_text_itself),
+        T(test_parse_manifest_refuses_ambiguous_text_itself), T(test_parse_manifest_bounds_its_input),

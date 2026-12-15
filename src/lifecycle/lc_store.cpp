@@ -315,6 +315,7 @@ void digestToHex(const Digest &d, char out[65]) {
 
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &m) {
     std::memset(&m, 0, sizeof m);
+    if (len > kManifestMax) return Status::ManifestInvalid; // bounds the scan and the document
     const long keys = strictObjectKeys(json, len);
     if (keys < 0) return Status::ManifestInvalid;
     JsonDocument doc;
@@ -400,7 +401,7 @@ Status Library::loadManifest(const char *app, Manifest &out) {
     if (!validAppId(app)) return Status::ManifestInvalid;
     char path[kPathMax];
     std::snprintf(path, sizeof path, "/lc/pkg/%s/manifest.json", app);
-    char buf[1024];
+    char buf[kManifestMax + 1];
     size_t len = 0;
     Status s = readSmall(path, buf, sizeof buf, len);
     if (s != Status::Ok) return s;

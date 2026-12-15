@@ -44,7 +44,12 @@ struct Generation {
     Format format;
 };
 
-// Parses and validates a manifest; `app` must match its app_id. Unknown keys are refused.
+// The largest manifest file read; the loader's buffer keeps one more byte for a terminating NUL.
+constexpr size_t kManifestMax = 1023;
+
+// Parses and validates a manifest; `app` must match its app_id. Unknown keys are refused, and so
+// is any text that is not exactly one strict JSON object (RFC 8259, valid UTF-8, no NUL, no
+// repeated key) of at most kManifestMax bytes, so the device reads what a strict checker read.
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &out);
 bool admitted(const Manifest &m);
 // The package's data requirements match the managed data slot exactly.
