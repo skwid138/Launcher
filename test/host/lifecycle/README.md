@@ -7,11 +7,12 @@ git submodule update --init lib/ArduinoJson
 test/host/lifecycle/run.sh                  # this tree
 test/host/lifecycle/run.sh /path/to/tree    # any tree with src/lifecycle
 test/host/lifecycle/run.sh . /path/to/ArduinoJson/src
-LC_RUNS=5000 LC_SEED=7 test/host/lifecycle/run.sh   # a deeper seeded search
+LC_RUNS=5000 LC_SEED=7 LC_DEADLINE_S=0 test/host/lifecycle/run.sh   # a deeper seeded search, no deadline
 ```
 
 - **Needs:** a C++17 compiler with AddressSanitizer and UBSan, and the ArduinoJson sources.
-- **Exit status:** 0 when every test passes, 1 when any test fails, 2 when the build fails or inputs are missing.
+- **Exit status:** 0 when every test passes, 1 when any test fails, 2 when the build fails or inputs are missing, 124 when the tests run past their deadline, 128 + N when a test binary is killed by signal N. When more than one step fails, the status is the first failure's, in run order: lifecycle build (then nothing else runs), lifecycle tests, legacy build, legacy tests. `run_sh_test.sh [BASH...]` checks these statuses in a few seconds without a compiler (a stand-in `c++` makes each test binary pass, fail, hit its deadline or end by a signal), under the `bash` on `PATH` and `/bin/bash` by default.
+- **Deadline:** the test binary ends itself after `LC_DEADLINE_S` seconds (default 600; `0` turns it off), so a run that loops forever (a mutation run's mutant, say) never outlives its caller. `run.sh` also stops the binary when it is itself stopped by TERM, INT or HUP. A harness with its own timeout should still run `run.sh` in a process group of its own and stop the whole group: killing only the shell leaves the binary running until its deadline.
 - **Run time:** about 40 seconds; the exhaustive power-cut searches take most of it.
 - PlatformIO ignores this folder.
 
