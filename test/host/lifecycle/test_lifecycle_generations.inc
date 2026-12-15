@@ -231,7 +231,10 @@ static void test_an_uncertain_create_leaves_the_name_alone() {
         e.load();
         Asked a;
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 8, ask, &a, plans) == (which ? Status::Ok : Status::Declined));
+        CHECK(
+            PruneMechanicsTest::run(e, appIds({"alpha"}), 8, ask, &a, plans) ==
+            (which ? Status::Ok : Status::Declined)
+        );
         if (!which) {
             CHECK(a.shown.size() == 1 && a.shown[0].items.size() == 1);
             if (a.shown.size() == 1 && a.shown[0].items.size() == 1) {

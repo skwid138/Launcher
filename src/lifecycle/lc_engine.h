@@ -20,7 +20,13 @@
 //   Enabling  the record names the target as owner of both; the data is checked again, the
 //             magic byte is programmed 0xFF -> 0xE9 last, and the image must then pass the full
 //             digest and the bootloader's own check, or it is disabled again; then the
-//             operation is cleared.
+//             operation is cleared. Once the magic is, or was, 0xE9 a software reset may have
+//             started the target, which then writes its own data: from there a Fresh or Restore
+//             data step is never redone over data that no longer reads as chosen. Resume finishes
+//             on a verified, bootable target, rewrites the image only while the data still reads
+//             exactly as chosen, and otherwise stops with the data as it is (TargetMayHaveRun; a
+//             failed read or hash changes nothing). Freeing the slot then keeps the data as the
+//             target's.
 //
 // Image gate states (classify()), relative to an expected image (digest D, length L):
 //   Enabled   first byte 0xE9, SHA-256 of the slot's first L bytes = D, and the bootloader's own
@@ -33,6 +39,8 @@
 // Every step is idempotent from the record in force, so a power cut anywhere is resumed by
 // resume(). Nothing silently adopts or falls back: a missing or changed generation stops the
 // operation until the owner chooses (recover(), or discard() once the outgoing data is safe).
+// Nothing gives an owner's live data up without a copy past the barrier: discard() keeps the
+// data's owner, and recover() refuses a Keep switch.
 // What this does not do: contain a firmware that writes flash outside its own data (admission
 // excludes known ones), capture NVS or volatile state, or prove SD durability beyond "read back
 // intact after a power cycle".
@@ -90,9 +98,16 @@ public:
     // Owner decisions on a blank record (first provisioning). Never automatic.
     // The slot's current image is the named package (by digest) and its data is that app's.
     Status adopt(const char *app);
-    // Disables the slot's image and frees the slot and its data (no owner). Allowed on a blank
-    // record, with nothing pending, or once an operation is past its barrier (Writing,
-    // Enabling): the outgoing data is then already saved.
+    // Disables the slot's image and frees the slot. Allowed on a blank record, with nothing
+    // pending, or once an operation is past its barrier (Writing, Enabling). Data the record
+    // names an owner for keeps that owner: it can be the owner's only copy of its newest state (a
+    // Keep switch never captures it, a target that ran wrote its own, a save of this boot hasn't
+    // passed the barrier), so only a later switch overwrites it, after capturing it under the
+    // barrier. Data in flux (a Fresh or Restore target being written, or enabled but never
+    // started: its magic never complete) has no owner yet and is freed; the outgoing data then
+    // already has a copy past the barrier. On a blank record the data is freed too: no owner was
+    // ever recorded. Refused (OwnerUnknown), changing nothing, while nothing is pending and the
+    // slot no longer holds the data's owner: nothing vouches for whose data it is.
     Status discard();
 
     // A verified copy of the data owner's live data; `gen` receives its generation.
@@ -109,21 +124,15 @@ public:
     // outgoing image (from its package if it was disabled) and clears the operation.
     Status abort();
     // Writing phase only, when the pinned generation can't be used: the owner accepts its loss
-    // and chooses a deliberate fresh start or another verified generation.
+    // and chooses a deliberate fresh start or another verified generation. Refused for a Keep
+    // switch (DataNotSaved): its data is the app's live data, never captured, and would be lost;
+    // freeing the slot keeps it, and a later switch captures it first.
     Status recover(Choice choice, uint32_t gen);
-    // What a prune of `app` would remove, removing nothing: verified generations beyond the
-    // newest `keep`, never the one holding its latest kept state, and the files of failed
-    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
-    // state's). Never with an operation pending.
-    Status planPrune(const char *app, size_t keep, PrunePlan &plan);
-    // The owner's prune. Plans every app in `apps`, hands the whole list to `ask`, and removes
-    // nothing unless `ask` returns true for exactly that list (the menu returns true only for its
-    // explicit "Remove" line; cancel, Esc and leaving the screen remove nothing). Then removes the
-    // items in order, each only if it is still what was shown, and stops at the first one the
-    // card fails to remove or can't show; each item's result says what a complete listing of the
-    // card shows now. Returns Ok with `plans` empty when there is nothing to remove, Declined when
-    // the owner said no, Ok when every item went, PruneIncomplete or NoSd otherwise; on an error
-    // before the question, `plans` is empty. Nothing is recorded: a retry plans afresh.
+    // The owner's "remove old copies". Off: a saved copy carries no record identity, so nothing on
+    // the card shows that a copy is this record's rather than another managed unit's or an older
+    // lineage's, whose only or latest copy it may be. Returns PruneUnavailable with `plans` empty,
+    // without reading the card or asking (BadRequest without `ask`). Re-enabling needs an owner
+    // decision; see prune() in lc_engine.cpp.
     using PruneAsk = bool (*)(const std::vector<PrunePlan> &plans, void *ctx);
     Status prune(
         const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
@@ -153,6 +162,28 @@ public:
     static constexpr int kMaxPhaseSteps = 8;
 
 private:
+    // The removal mechanics prune() used before it was turned off, kept unchanged and reachable
+    // only from the host tests (friend), so that re-enabling starts from reviewed, tested code.
+    // NOT safe as they are: planPrune protects only this record's latest marks.
+    friend struct PruneMechanicsTest;
+    // What a prune of `app` would remove, removing nothing: verified generations beyond the
+    // newest `keep`, never the one holding its latest kept state, and the files of failed
+    // attempts (a copy without a sidecar, offered only when it reads and is not the latest kept
+    // state's). Never with an operation pending.
+    Status planPrune(const char *app, size_t keep, PrunePlan &plan);
+    // Plans every app in `apps`, hands the whole list to `ask`, and removes nothing unless `ask`
+    // returns true for exactly that list (the menu returned true only for its explicit "Remove"
+    // line; cancel, Esc and leaving the screen remove nothing). Then removes the items in order,
+    // each only if it is still what was shown, and stops at the first one the card fails to
+    // remove or can't show; each item's result says what a complete listing of the card shows
+    // now. Returns Ok with `plans` empty when there is nothing to remove, Declined when the owner
+    // said no, Ok when every item went, PruneIncomplete or NoSd otherwise; on an error before the
+    // question, `plans` is empty. Nothing is recorded: a retry plans afresh.
+    Status pruneUnchecked(
+        const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
+    );
+    PruneResult removeItem(const char *app, const PruneItem &item);
+
     Status ready() const;
     Status advance();
     Status leaving();
@@ -160,6 +191,8 @@ private:
     Status toWriting();
     Status writing();
     Status enabling();
+    Status keepTargetsData(uint8_t head, bool same);
+    Status finish();
     bool commit();
     bool needsSave() const;
     const GenRef *latestOf(const char *app) const;
@@ -167,16 +200,17 @@ private:
     uint32_t reserveGeneration(const char *app);
     bool latestHolds(const Digest &live);
     bool roomForCopy();
-    bool dataAsChosen();
+    bool dataIsAsChosen(bool &asChosen);
     Status slotHolds(const AppId &app, const Digest &image, uint32_t size);
-    PruneResult removeItem(const char *app, const PruneItem &item);
 
     bool imageHead(uint8_t &head);
     bool hashRange(uint32_t addr, uint32_t len, const uint8_t *header, size_t headerLen, Digest &out);
     bool slotImageIs(const Digest &image, uint32_t size);
+    bool imageIs(const Digest &image, uint32_t size, bool &same);
     Status enableImage(const AppId &app, const Digest &image, uint32_t size);
     bool eraseRange(uint32_t addr, uint32_t len);
     bool allFF(uint32_t addr, uint32_t len);
+    bool readsAllFF(uint32_t addr, uint32_t len, bool &ff);
     Status disableImage();
     Status writeImage(Manifest &m);
     Status

@@ -26,8 +26,10 @@ enum class PendingAction : uint8_t { Resume, Abort, OtherCopy, Fresh, Discard, L
 
 // The recovery screen. Abort only before anything was overwritten (Leaving, Captured). Choices
 // that give up the pinned copy (another copy, a fresh start) only once the slot is being written
-// and the card is present: a pulled card is not a lost copy. Discard (the slot becomes free; the
-// outgoing data is already saved) for a target that can't be finished.
+// and the card is present (a pulled card is not a lost copy), and never for a Keep switch, whose
+// live data has no copy. Discard (the slot becomes free; data with an owner keeps it, the
+// outgoing data of a Fresh or Restore switch is already saved) for a target that can't be
+// finished.
 std::vector<PendingAction> pendingActions(const Record &r, bool cardPresent);
 
 // One line of the prune screens: "<app> <8 hex> <size>" plus what happened to it.

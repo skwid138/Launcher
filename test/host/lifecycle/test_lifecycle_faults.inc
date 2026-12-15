@@ -604,7 +604,7 @@ static void test_every_failed_removal_during_prune_is_reported_and_retried() {
         a.answer = true;
         a.meanwhile = [&] { armed = true; };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok);
     }
     for (int mode = 0; mode < 4; ++mode) {
         const long limit = mode < 2 ? long(sc.removes) : listings;
@@ -632,7 +632,7 @@ static void test_every_failed_removal_during_prune_is_reported_and_retried() {
                 Asked a;
                 a.answer = true;
                 a.meanwhile = [&] { armed = true; };
-                s = e.prune(appIds({"alpha"}), 2, ask, &a, plans);
+                s = PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans);
             }
             w.sd.failRemove = w.sd.staleRemove = w.sd.failList = nullptr;
             w.sd.inserted = true;

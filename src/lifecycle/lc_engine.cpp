@@ -261,16 +261,35 @@ bool Engine::slotImageIs(const Digest &image, uint32_t size) {
            d == image;
 }
 
+// As slotImageIs, but tells "not the image" (`same` false) from "couldn't be read or hashed"
+// (returns false), which is no evidence either way.
+bool Engine::imageIs(const Digest &image, uint32_t size, bool &same) {
+    same = false;
+    if (!size || size > layout_.app.size) return true;
+    Digest d;
+    if (!hashRange(layout_.app.offset, size, &kMagic, 1, d)) return false;
+    same = d == image;
+    return true;
+}
+
 bool Engine::eraseRange(uint32_t addr, uint32_t len) { return flash_.erase(addr, roundUp(len)); }
 
 bool Engine::allFF(uint32_t addr, uint32_t len) {
+    bool ff = false;
+    return readsAllFF(addr, len, ff) && ff;
+}
+
+// Whether [addr, addr+len) reads all 0xFF (`ff`); false when it couldn't be read.
+bool Engine::readsAllFF(uint32_t addr, uint32_t len, bool &ff) {
+    ff = false;
     auto buf = sectorBuffer();
     if (!buf) return false;
     for (uint32_t done = 0; done < len; done += kSector) {
         if (!flash_.read(addr + done, buf.get(), kSector)) return false;
         for (uint32_t i = 0; i < kSector; ++i)
-            if (buf[i] != 0xFF) return false;
+            if (buf[i] != 0xFF) return true;
     }
+    ff = true;
     return true;
 }
 
@@ -401,17 +420,23 @@ Status Engine::slotHolds(const AppId &app, const Digest &image, uint32_t size) {
     return d == image ? Status::Ok : Status::OwnerUnknown;
 }
 
-// The data the target will boot on is what the owner chose: the pinned copy, a blank partition,
-// or (keep) its own. Checked again right before enabling, which may be in a later boot.
-bool Engine::dataAsChosen() {
+// Whether the data the target will boot on is what the owner chose (`asChosen`): the pinned
+// copy, a blank partition, or (keep) its own. Checked again right before enabling, which may be
+// in a later boot. False when the data couldn't be read or hashed: no evidence of a change.
+bool Engine::dataIsAsChosen(bool &asChosen) {
     const Region &d = layout_.data;
     Digest have;
+    asChosen = false;
     switch (rec_.op.choice) {
-        case Choice::Fresh: return allFF(d.offset, d.size);
+        case Choice::Fresh: return readsAllFF(d.offset, d.size, asChosen);
         case Choice::Restore:
-            return hashRange(d.offset, d.size, nullptr, 0, have) && have == rec_.op.restore.sha;
-        case Choice::Keep: return rec_.data.state == DataState::Owned && rec_.data.owner == rec_.op.target;
-        default: return false;
+            if (!hashRange(d.offset, d.size, nullptr, 0, have)) return false;
+            asChosen = have == rec_.op.restore.sha;
+            return true;
+        case Choice::Keep:
+            asChosen = rec_.data.state == DataState::Owned && rec_.data.owner == rec_.op.target;
+            return true;
+        default: return true;
     }
 }
 
@@ -445,16 +470,37 @@ Status Engine::discard() {
     } else if (state_ != RecordLoad::Blank) {
         return ready();
     }
+    // Owned data keeps its owner (lc_engine.h): freeing it here would let the next switch erase
+    // it with no capture and no barrier, though it may be the only copy (a stuck Keep switch, a
+    // save of this boot, a target that ran in Enabling).
+    bool keepData = state_ == RecordLoad::Ok && rec_.data.state == DataState::Owned;
+    if (keepData && !rec_.pending() && rec_.slot.state == SlotState::Installed) {
+        // A slot that no longer holds the data's owner (written outside the record,
+        // skwid138/cardputer-lab#77) leaves nothing to vouch for whose data it is: kept, it would
+        // be captured as the owner's newest copy; freed, it may be the owner's only one. Refused,
+        // with nothing changed, as save and switch refuse it.
+        if (rec_.slot.app != rec_.data.owner) return Status::OwnerUnknown;
+        Status h = slotHolds(rec_.slot.app, rec_.slot.image, rec_.slot.imageSize);
+        if (h != Status::Ok) return h;
+    }
+    if (keepData && rec_.pending() && rec_.op.phase == Phase::Enabling && rec_.op.choice != Choice::Keep) {
+        // A Fresh or Restore target whose magic was never complete never ran: its data is the
+        // switch's own work, freed as from Writing (kept, it would become the target's newest
+        // copy at the next switch). Read before the disable below clears the head.
+        uint8_t head = 0;
+        if (!imageHead(head)) return Status::FlashError;
+        if ((head & kMagic) == kMagic && head != kMagic) keepData = false;
+    }
     Status s = disableImage();
     if (s != Status::Ok) return s;
     if (state_ == RecordLoad::Blank) {
         clearRecord(rec_);
         rec_.nextGen = 1;
     }
-    // The slot and its data become free; saved copies and their latest marks stay.
+    // The slot becomes free; saved copies and their latest marks stay.
     std::memset(&rec_.op, 0, sizeof rec_.op);
     std::memset(&rec_.slot, 0, sizeof rec_.slot);
-    std::memset(&rec_.data, 0, sizeof rec_.data);
+    if (!keepData) std::memset(&rec_.data, 0, sizeof rec_.data);
     if (!commit()) return Status::RecordWriteFailed;
     state_ = RecordLoad::Ok;
     return Status::Ok;
@@ -732,35 +778,76 @@ Status Engine::writing() {
 }
 
 Status Engine::enabling() {
-    if (classify(rec_.op.targetImage, rec_.op.targetImageSize) != Gate::Enabled) {
-        // The data may have changed since Writing verified it (this can be a later boot).
-        if (!dataAsChosen()) {
+    if (classify(rec_.op.targetImage, rec_.op.targetImageSize) == Gate::Enabled) return finish();
+    uint8_t head = 0;
+    if (!imageHead(head)) return Status::FlashError;
+    bool same = false, asChosen = false;
+    // A failed read or hash shows nothing: change nothing.
+    if (!imageIs(rec_.op.targetImage, rec_.op.targetImageSize, same) || !dataIsAsChosen(asChosen))
+        return Status::FlashError;
+    // The magic has never been complete only while the first byte reads 0xFF or a torn enable
+    // over it (every bit of 0xE9 still set, and more: programming only clears bits). Anything
+    // else is 0xE9 or a disable that cleared bits of it: a software reset may have started the
+    // target, which then writes its own data. A Keep step never writes the data, so it goes on
+    // as before; a Fresh or Restore step is never redone over data the target may have written.
+    const bool neverEnabled = (head & kMagic) == kMagic && head != kMagic;
+    if (!neverEnabled && rec_.op.choice != Choice::Keep) {
+        if (head == kMagic && same && check_.bootable(layout_.app.offset, layout_.app.size)) return finish();
+        if (!asChosen) return keepTargetsData(head, same);
+        // The data still reads exactly as chosen: whatever ran left it so, the data step writes
+        // nothing, and the image may be rewritten as below.
+    } else if (!asChosen) {
+        // The data changed since Writing verified it (this can be a later boot), and the target
+        // has not run on it: it is written again. An image whose magic was never complete can't
+        // start, and writing() disables anything not held, so the record goes first: disabling
+        // first would leave a cleared head under Enabling at a cut, which reads as "may have
+        // run". A Keep target's magic may be complete: it is disabled first.
+        if (!neverEnabled) {
             Status d = disableImage();
             if (d != Status::Ok) return d;
-            rec_.op.phase = Phase::Writing;
-            rec_.slot.state = SlotState::InFlux;
-            if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
-            return commit() ? Status::Ok : Status::RecordWriteFailed;
         }
-        uint8_t head = 0;
-        if (!imageHead(head)) return Status::FlashError;
-        Status s = Status::VerifyFailed;
-        // Enabling needs the held image verified now (Pending, or a torn enable over it).
-        const bool held =
-            (head & kMagic) == kMagic && slotImageIs(rec_.op.targetImage, rec_.op.targetImageSize);
-        if (held) s = enableImage(rec_.op.target, rec_.op.targetImage, rec_.op.targetImageSize);
-        if (s == Status::PrepareFailed) return s; // still held and verified: retry later
-        if (s != Status::Ok) {
-            // Not bootable as recorded: disable, and rewrite it from the package. A held image
-            // that verified but failed the bootloader's check stops here for the owner to see.
-            Status d = disableImage();
-            if (d != Status::Ok) return d;
-            rec_.op.phase = Phase::Writing;
-            rec_.slot.state = SlotState::InFlux;
-            if (!commit()) return Status::RecordWriteFailed;
-            return held ? s : Status::Ok;
-        }
+        rec_.op.phase = Phase::Writing;
+        rec_.slot.state = SlotState::InFlux;
+        if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
+        return commit() ? Status::Ok : Status::RecordWriteFailed;
     }
+    Status s = Status::VerifyFailed;
+    // Enabling needs the held image verified now (Pending, or a torn enable over it).
+    const bool held = (head & kMagic) == kMagic && same;
+    if (held) s = enableImage(rec_.op.target, rec_.op.targetImage, rec_.op.targetImageSize);
+    if (s == Status::PrepareFailed) return s; // still held and verified: retry later
+    if (s == Status::Ok) return finish();
+    // Not bootable as recorded: disable, and rewrite it from the package. A held image that
+    // verified but failed the bootloader's check stops here for the owner to see. If enableImage
+    // set the magic, it disabled the image again in this same call: a reset in between would
+    // have ended the call before this record write, so the target has not run.
+    Status d = disableImage();
+    if (d != Status::Ok) return d;
+    rec_.op.phase = Phase::Writing;
+    rec_.slot.state = SlotState::InFlux;
+    // Writing may erase or rewrite a Fresh or Restore switch's data, so it is the switch's own
+    // work again, not the target's state: it read exactly as chosen above, and the image is
+    // disabled. Freeing the slot then frees it, as from any Writing (never a torn copy kept and
+    // later captured as the target's newest).
+    if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
+    if (!commit()) return Status::RecordWriteFailed;
+    return held ? s : Status::Ok;
+}
+
+// A Fresh or Restore target whose magic is or was complete, over data that no longer reads as
+// chosen (enabling()): the target may have written it. Stop with the data as it is, never back
+// to Writing, which would erase (Fresh) or roll back (Restore) it. An image other than the
+// verified target that carries the magic is disabled so it can't start; the verified target is
+// left as it is (a later Resume checks it again).
+Status Engine::keepTargetsData(uint8_t head, bool same) {
+    if (head == kMagic && !same) {
+        Status d = disableImage();
+        if (d != Status::Ok) return d;
+    }
+    return Status::TargetMayHaveRun;
+}
+
+Status Engine::finish() {
     std::memset(&rec_.op, 0, sizeof rec_.op); // operation done; ownership and marks stay
     return commit() ? Status::Ok : Status::RecordWriteFailed;
 }
@@ -801,6 +888,8 @@ Status Engine::recover(Choice choice, uint32_t gen) {
     if (s != Status::Ok) return s;
     if (!rec_.pending()) return Status::NoOpPending;
     if (rec_.op.phase != Phase::Writing) return Status::NotAllowedInPhase;
+    // A Keep switch never captured its data: it is the app's live and only state.
+    if (rec_.op.choice == Choice::Keep) return Status::DataNotSaved;
     if (choice == Choice::Fresh) {
         rec_.op.choice = Choice::Fresh;
         rec_.op.restore = GenRef{};
@@ -892,7 +981,29 @@ PruneResult Engine::removeItem(const char *app, const PruneItem &item) {
     return gone ? PruneResult::Removed : PruneResult::Unknown;
 }
 
+// Removing old copies is off. The planning below protects only this record's latest marks and
+// counts copies by number, but the card can hold copies this record never made or no longer
+// tracks: another managed unit's (whose only or latest copy one may be), an older lineage's (a
+// record restored from an older flash image), copies whose mark this record dropped (more apps
+// than marks), copies whose sidecar is gone, and copies of this boot that haven't passed the
+// barrier. Sidecar schema 1 carries no record identity, so none of these can be told apart
+// without a new on-disk format, and a copy whose owner is unknown is never removed. Nothing is
+// read or asked: the menu shows the reason.
+//
+// To re-enable (an owner decision, then its own review): give the record and every new sidecar a
+// record identity (a persisted format change); plan only copies carrying this record's identity,
+// never legacy copies without one, never copies written in this boot or before the last barrier,
+// and keep each app's newest verified copy even when its mark was dropped; then call
+// pruneUnchecked() with that filter and run its tests (test_lifecycle_prune.inc and the prune
+// searches in test_lifecycle_faults.inc) against the new planning.
 Status Engine::prune(
+    const std::vector<AppId> &, size_t, PruneAsk ask, void *, std::vector<PrunePlan> &plans
+) {
+    plans.clear();
+    return ask ? Status::PruneUnavailable : Status::BadRequest;
+}
+
+Status Engine::pruneUnchecked(
     const std::vector<AppId> &apps, size_t keep, PruneAsk ask, void *ctx, std::vector<PrunePlan> &plans
 ) {
     plans.clear();
@@ -976,8 +1087,11 @@ const char *statusText(Status s) {
         case Status::OutgoingPackageUnavailable: return "Outgoing package missing";
         case Status::PrepareFailed: return "Launcher state update failed";
         case Status::NoProgress: return "Stopped: no progress";
+        case Status::TargetMayHaveRun: return "Target may have run: data kept, free the slot";
+        case Status::DataNotSaved: return "Data not saved: free the slot, then switch";
         case Status::Declined: return "Nothing removed";
         case Status::PruneIncomplete: return "Some copies remain";
+        case Status::PruneUnavailable: return "Nothing removed: copies may be another device's";
     }
     return "?";
 }

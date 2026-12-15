@@ -186,7 +186,7 @@ void pendingMenu(Engine &e) {
             if (confirm(target + ": empty data?")) report(e.recover(Choice::Fresh, 0));
             break;
         case PendingAction::Discard:
-            if (confirm("Free the slot? Saved copies stay")) report(e.discard());
+            if (confirm("Free the slot? No data is lost")) report(e.discard());
             break;
         case PendingAction::Leave: break;
     }
@@ -254,7 +254,10 @@ void lcShowMenu() {
         items.push_back(Launch);
         labels.push_back("Launch " + String(r.slot.app.s));
     }
-    if (r.data.state == DataState::Owned) {
+    // Save needs the slot to hold the data's owner (the engine checks it, #77); a freed slot
+    // keeps its data's owner until a switch captures it.
+    if (r.data.state == DataState::Owned && r.slot.state == SlotState::Installed &&
+        r.slot.app == r.data.owner) {
         items.push_back(Save);
         labels.push_back("Save " + String(r.data.owner.s) + " data");
     }
@@ -281,7 +284,7 @@ void lcShowMenu() {
         case Switch: chooseAndSwitch(*e); break;
         case Prune: pruneOldCopies(*e); break;
         case Discard:
-            if (confirm("Unsaved data will be lost")) report(e->discard());
+            if (confirm("Free the slot? Its data is kept")) report(e->discard());
             break;
     }
 }

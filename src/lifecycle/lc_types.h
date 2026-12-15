@@ -84,9 +84,14 @@ enum class Status : uint8_t {
     OutgoingPackageUnavailable,
     PrepareFailed, // the pre-enable hook (Launcher's own state) failed; the image stays held
     NoProgress,    // the phases kept cycling (reads disagree with writes): stopped, still recorded
+    // Enabling, Fresh or Restore: the target may already have run and changed its data, and its
+    // image is not verified bootable now. Stopped with the data as it is; freeing the slot keeps it.
+    TargetMayHaveRun,
+    DataNotSaved, // a Keep switch's live data has no copy: giving it up is refused (free the slot)
     // Prune outcomes (nothing recorded; the card is the truth and a retry plans afresh)
-    Declined,        // the owner did not confirm the list: nothing removed
-    PruneIncomplete, // some confirmed copies are still on the card; each item says which and why
+    Declined,         // the owner did not confirm the list: nothing removed
+    PruneIncomplete,  // some confirmed copies are still on the card; each item says which and why
+    PruneUnavailable, // removing copies is off: nothing shows which copies are this record's
 };
 
 const char *statusText(Status s);

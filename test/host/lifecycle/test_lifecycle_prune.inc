@@ -35,7 +35,9 @@ static void test_prune_removes_nothing_unless_the_owner_confirms_the_list() {
     Asked a;
     std::vector<PrunePlan> plans;
     Status s = Status::Ok;
-    CHECK(!cutDuring(0, [&] { s = e.prune(appIds({"alpha", "bravo"}), 2, ask, &a, plans); }));
+    CHECK(!cutDuring(0, [&] {
+        s = PruneMechanicsTest::run(e, appIds({"alpha", "bravo"}), 2, ask, &a, plans);
+    }));
     CHECK(s == Status::Declined && a.calls == 1 && w.sd.files == before);
     CHECK(a.shown.size() == 1 && a.shown[0].app.equals("alpha") && a.shown[0].items.size() == 3);
     if (a.shown.size() == 1 && a.shown[0].items.size() == 3) {
@@ -50,15 +52,21 @@ static void test_prune_removes_nothing_unless_the_owner_confirms_the_list() {
         for (const PruneItem &i : p.items) CHECK(i.result == PruneResult::NotTried);
 
     a.answer = true;
-    CHECK(e.prune(appIds({"alpha", "bravo"}), 2, ask, &a, plans) == Status::Ok && a.calls == 2);
+    CHECK(
+        PruneMechanicsTest::run(e, appIds({"alpha", "bravo"}), 2, ask, &a, plans) == Status::Ok &&
+        a.calls == 2
+    );
     CHECK(!onCard(w, "alpha", g[0], ".bin") && !onCard(w, "alpha", g[0], ".json"));
     CHECK(!onCard(w, "alpha", g[1], ".bin") && !onCard(w, "alpha", loose, ".bin"));
     CHECK(savedState(w, "alpha", g[2]) && savedState(w, "alpha", g[3]));
     for (const PrunePlan &p : plans)
         for (const PruneItem &i : p.items) CHECK(i.result == PruneResult::Removed);
 
-    CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok && plans.empty() && a.calls == 2);
-    CHECK(e.prune(appIds({"alpha"}), 2, nullptr, nullptr, plans) == Status::BadRequest);
+    CHECK(
+        PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok && plans.empty() &&
+        a.calls == 2
+    );
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, nullptr, nullptr, plans) == Status::BadRequest);
 }
 
 // The screen: Cancel first, then the one line that confirms, then the list; the outcome lists
@@ -134,7 +142,10 @@ static void test_prune_stops_at_a_failed_removal_and_a_retry_finishes() {
     {
         Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
         e.load();
-        CHECK(e.prune(appIds({"alpha", "bravo"}), 1, ask, &ask1, plans) == Status::PruneIncomplete);
+        CHECK(
+            PruneMechanicsTest::run(e, appIds({"alpha", "bravo"}), 1, ask, &ask1, plans) ==
+            Status::PruneIncomplete
+        );
     }
     CHECK(plans.size() == 2 && plans[0].items.size() == 2 && plans[1].items.size() == 1);
     if (plans.size() == 2 && plans[0].items.size() == 2 && plans[1].items.size() == 1) {
@@ -155,7 +166,7 @@ static void test_prune_stops_at_a_failed_removal_and_a_retry_finishes() {
     ask2.answer = true;
     Engine e(w.flash, w.sd, w.hasher, w.check, w.layout, w.session, w.powerOn);
     e.load();
-    CHECK(e.prune(appIds({"alpha", "bravo"}), 1, ask, &ask2, plans) == Status::Ok);
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha", "bravo"}), 1, ask, &ask2, plans) == Status::Ok);
     CHECK(ask2.shown.size() == 2 && ask2.shown[0].items.size() == 1 && ask2.shown[0].items[0].gen == a[1]);
     CHECK(!onCard(w, "alpha", a[1], ".bin") && !onCard(w, "bravo", b[0], ".bin"));
     CHECK(verifiedCopyIs(w, "alpha", a[2], w.latest["alpha"]));
@@ -226,7 +237,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
             w.sd.files[genFile("alpha", loose, ".json")] = w.sd.files[genFile("alpha", g[3], ".json")];
         };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
         CHECK(plans.size() == 1 && plans[0].items.size() == 5);
         if (plans.size() == 1 && plans[0].items.size() == 5) {
             CHECK(plans[0].items[0].result == PruneResult::Changed);
@@ -251,7 +262,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
             w.sd.files.erase(genFile("alpha", g[1], ".bin"));
         };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok);
     }
     {
         World w = base;
@@ -262,7 +273,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
         a.answer = true;
         a.meanwhile = [&] { w.sd.inserted = false; };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::NoSd);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::NoSd);
         for (const PrunePlan &p : plans)
             for (const PruneItem &i : p.items) CHECK(i.result == PruneResult::NotTried);
         w.sd.inserted = true;
@@ -277,7 +288,7 @@ static void test_prune_leaves_what_changed_while_the_list_was_shown() {
         a.answer = true;
         a.meanwhile = [&] { e.beginSwitch({"bravo", Choice::Fresh, 0}); };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::OpPending);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::OpPending);
         for (const auto &kv : before)
             if (kv.first.compare(0, 16, "/lc/state/alpha/") == 0) CHECK(w.sd.files.count(kv.first) == 1);
     }
@@ -298,14 +309,14 @@ static void test_prune_lists_unfinished_copies_in_order_and_skips_unreadable_one
     e.load();
     Asked q;
     std::vector<PrunePlan> plans;
-    CHECK(e.prune(appIds({"alpha"}), 1, ask, &q, plans) == Status::Declined);
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 1, ask, &q, plans) == Status::Declined);
     CHECK(q.shown.size() == 1 && q.shown[0].items.size() == 2);
     if (q.shown.size() == 1 && q.shown[0].items.size() == 2) {
         CHECK(q.shown[0].items[0].gen == a && q.shown[0].items[0].size == 100);
         CHECK(q.shown[0].items[1].gen == c && q.shown[0].items[1].size == 300);
     }
     q.answer = true;
-    CHECK(e.prune(appIds({"alpha"}), 1, ask, &q, plans) == Status::Ok);
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 1, ask, &q, plans) == Status::Ok);
     CHECK(!onCard(w, "alpha", a, ".bin") && onCard(w, "alpha", b, ".bin") && !onCard(w, "alpha", c, ".bin"));
 }
 
@@ -335,7 +346,7 @@ static void test_prune_rechecks_the_record_after_the_answer() {
             e.load();
         };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
         CHECK(plans.size() == 1 && plans[0].items.size() == 2);
         if (plans.size() == 1 && plans[0].items.size() == 2) {
             CHECK(plans[0].items[0].gen == g[0] && plans[0].items[0].result == PruneResult::Changed);
@@ -355,7 +366,7 @@ static void test_prune_rechecks_the_record_after_the_answer() {
             e.load();
         };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::RecordBlank);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::RecordBlank);
         CHECK(w.sd.files == before);
     }
 }
@@ -393,7 +404,7 @@ static void test_a_card_pulled_mid_prune_is_never_reported_as_removed() {
                 if (at == 0) w.sd.inserted = false;
             };
             std::vector<PrunePlan> plans;
-            const Status s = e.prune(appIds({"alpha"}), 2, ask, &a, plans);
+            const Status s = PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans);
             bool ok = s == (sticky ? Status::PruneIncomplete : Status::NoSd) && plans.size() == 1 &&
                       plans[0].items.size() == 2;
             if (ok) {
@@ -452,7 +463,7 @@ static void test_prune_trusts_only_complete_listings() {
         a.answer = true;
         a.meanwhile = [&] { armed = true; };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
+        CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::PruneIncomplete);
         CHECK(plans.size() == 1 && plans[0].items.size() == 2);
         if (plans.size() == 1 && plans[0].items.size() == 2) {
             CHECK(plans[0].items[0].result == (fault == 1 ? PruneResult::NotTried : PruneResult::Unknown));
@@ -476,7 +487,7 @@ static void test_prune_never_offers_the_latest_copy_without_its_sidecar() {
     Asked a;
     a.answer = true;
     std::vector<PrunePlan> plans;
-    CHECK(e.prune(appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
     for (const PrunePlan &p : a.shown)
         for (const PruneItem &i : p.items) CHECK(i.gen != g[2]);
     CHECK(onCard(w, "alpha", g[2], ".bin") && !onCard(w, "alpha", g[0], ".bin"));
@@ -497,7 +508,9 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
         Asked a;
         a.answer = true;
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha", "bravo"}), 2, ask, &a, plans) == Status::CaptureFailed);
+        CHECK(
+            PruneMechanicsTest::run(e, appIds({"alpha", "bravo"}), 2, ask, &a, plans) == Status::CaptureFailed
+        );
         CHECK(plans.empty() && a.calls == 0);
     }
     {
@@ -516,7 +529,9 @@ static void test_prune_reports_only_what_the_owner_was_asked_about() {
         a.answer = true;
         a.meanwhile = [&] { armed = true; };
         std::vector<PrunePlan> plans;
-        CHECK(e.prune(appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok && !w.sd.inserted);
+        CHECK(
+            PruneMechanicsTest::run(e, appIds({"alpha"}), 2, ask, &a, plans) == Status::Ok && !w.sd.inserted
+        );
         CHECK(
             plans.size() == 1 && plans[0].items.size() == 1 &&
             plans[0].items[0].result == PruneResult::Removed
@@ -555,7 +570,7 @@ static void test_numbers_on_the_card_are_read_ignoring_case() {
     Asked a;
     a.answer = true;
     std::vector<PrunePlan> plans;
-    CHECK(e.prune(appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
+    CHECK(PruneMechanicsTest::run(e, appIds({"alpha"}), 1, ask, &a, plans) == Status::Ok);
     for (const PrunePlan &p : a.shown)
         for (const PruneItem &i : p.items) CHECK(i.gen != n);
     CHECK(w.sd.files == before);
