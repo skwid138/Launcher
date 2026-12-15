@@ -174,15 +174,21 @@ static void test_parse_manifest_bounds_its_input() {
         CHECK(deep.size() <= kManifestMax);
         CHECK(!parses(deep));
     }
-    // A buffer that ends inside a UTF-8 sequence or an escape, with no NUL after it (the loader always
-    // adds one; another caller need not): refused without reading past its end (ASan checks that).
-    const char *const tails[] = {"\xe2",   "\xe2\x82", "\xf0\x9f\x98",    "\\",
-                                 "\\u00e", "\\ud83d",   "\\ud83d\\ude0"};
+    // A buffer that ends inside a string (a UTF-8 sequence, an escape), a literal or a number, with no
+    // NUL after it (the loader always adds one; another caller need not): refused without reading past
+    // its end, which ASan checks because each buffer is exactly its text.
+    const char *const tails[] = {
+        "\"A\xe2", "\"A\xe2\x82", "\"A\xf0\x9f\x98", "\"A\\", "\"A\\u00e", "\"A\\ud83d", "\"A\\ud83d\\ude0",
+        "t",       "tr",          "tru",             "f",     "fals",      "n",          "nul",
+        "-",       "1.",          "1e",              "1e+",   "12",        "0",          "-0.5E"};
     for (const char *tail : tails) {
-        const std::string t = std::string("{\"name\":\"A") + tail;
+        const std::string t = std::string("{\"name\":") + tail;
         const std::vector<char> exact(t.begin(), t.end());
         CHECK(parseManifest(exact.data(), exact.size(), "alpha", m) != Status::Ok);
     }
+    // A closer with no container open: refused before the level count could go below zero (undefined
+    // behaviour the sanitizers abort on).
+    for (const char *text : {"]", "],", "]x", "] {}", "]]", "}", "},", "{}]", "{}],"}) CHECK(!parses(text));
 }
 
 #define LC_MANIFEST_TESTS                                                                                    \
