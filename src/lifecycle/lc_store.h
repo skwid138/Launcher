@@ -28,8 +28,16 @@ struct Manifest {
     uint32_t dataSize;
     char dataFs[9]; // "littlefs", "spiffs" or "fat"
     Format format;  // the state format; generations restore only into the same format
-    // Admission (all required in the file). The first increment admits only guests whose
-    // persistent state is in their data partition and that never write flash outside it.
+    // Admission claims (all required in the file). They describe application persistence: the state
+    // the guest's own code, and the libraries it links, keep and write. fsOnly: all of it is in the
+    // declared data partition, mounted by that label (an unlabelled SPIFFS.begin() takes the first
+    // SPIFFS partition, which may be another's); nvsState: some is in NVS; rawFlash: that code
+    // writes or erases flash outside the data partition; selfUpdate: it changes an app image or the
+    // boot selection. They do not describe the platform runtime's own writes (Arduino-ESP32: NVS
+    // initialisation, its erase of the whole NVS partition on NO_FREE_PAGES or NEW_VERSION_FOUND,
+    // the rollback mark-valid, a core dump on a panic). Those are admitted only one by one, as the
+    // host-side admission declaration's rules list them for a pinned runtime, never as a general
+    // NVS or flash exemption; the device can check neither, only the claims.
     bool fsOnly;
     bool nvsState;
     bool rawFlash;
@@ -51,6 +59,7 @@ constexpr size_t kManifestMax = 1023;
 // is any text that is not exactly one strict JSON object (RFC 8259, valid UTF-8, no NUL, no
 // repeated key) of at most kManifestMax bytes, so the device reads what a strict checker read.
 Status parseManifest(const char *json, size_t len, const char *app, Manifest &out);
+// The first increment admits only fsOnly && !nvsState && !rawFlash && !selfUpdate.
 bool admitted(const Manifest &m);
 // The package's data requirements match the managed data slot exactly.
 bool dataShapeMatches(const Manifest &m, const Region &data);
