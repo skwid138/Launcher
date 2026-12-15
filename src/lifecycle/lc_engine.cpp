@@ -451,10 +451,13 @@ Status Engine::discard() {
         clearRecord(rec_);
         rec_.nextGen = 1;
     }
-    // The slot and its data become free; saved copies and their latest marks stay.
+    // The slot becomes free; saved copies and their latest marks stay. Owned data keeps its owner
+    // (lc_engine.h): freeing it here would let the next switch erase it with no capture and no
+    // barrier, though it may be the only copy (a stuck Keep switch, a save of this boot, a target
+    // that ran in Enabling).
     std::memset(&rec_.op, 0, sizeof rec_.op);
     std::memset(&rec_.slot, 0, sizeof rec_.slot);
-    std::memset(&rec_.data, 0, sizeof rec_.data);
+    if (rec_.data.state != DataState::Owned) std::memset(&rec_.data, 0, sizeof rec_.data);
     if (!commit()) return Status::RecordWriteFailed;
     state_ = RecordLoad::Ok;
     return Status::Ok;
@@ -757,6 +760,11 @@ Status Engine::enabling() {
             if (d != Status::Ok) return d;
             rec_.op.phase = Phase::Writing;
             rec_.slot.state = SlotState::InFlux;
+            // Writing may erase or rewrite a Fresh or Restore switch's data, so it is the
+            // switch's own work again, not the target's state: it read exactly as chosen above,
+            // and the image is disabled. Freeing the slot then frees it, as from any Writing
+            // (never a torn copy kept and later captured as the target's newest).
+            if (rec_.op.choice != Choice::Keep) rec_.data.state = DataState::InFlux;
             if (!commit()) return Status::RecordWriteFailed;
             return held ? s : Status::Ok;
         }
@@ -801,6 +809,8 @@ Status Engine::recover(Choice choice, uint32_t gen) {
     if (s != Status::Ok) return s;
     if (!rec_.pending()) return Status::NoOpPending;
     if (rec_.op.phase != Phase::Writing) return Status::NotAllowedInPhase;
+    // A Keep switch never captured its data: it is the app's live and only state.
+    if (rec_.op.choice == Choice::Keep) return Status::DataNotSaved;
     if (choice == Choice::Fresh) {
         rec_.op.choice = Choice::Fresh;
         rec_.op.restore = GenRef{};
@@ -976,6 +986,7 @@ const char *statusText(Status s) {
         case Status::OutgoingPackageUnavailable: return "Outgoing package missing";
         case Status::PrepareFailed: return "Launcher state update failed";
         case Status::NoProgress: return "Stopped: no progress";
+        case Status::DataNotSaved: return "Data not saved: free the slot, then switch";
         case Status::Declined: return "Nothing removed";
         case Status::PruneIncomplete: return "Some copies remain";
     }

@@ -33,6 +33,8 @@
 // Every step is idempotent from the record in force, so a power cut anywhere is resumed by
 // resume(). Nothing silently adopts or falls back: a missing or changed generation stops the
 // operation until the owner chooses (recover(), or discard() once the outgoing data is safe).
+// Nothing gives an owner's live data up without a copy past the barrier: discard() keeps the
+// data's owner, and recover() refuses a Keep switch.
 // What this does not do: contain a firmware that writes flash outside its own data (admission
 // excludes known ones), capture NVS or volatile state, or prove SD durability beyond "read back
 // intact after a power cycle".
@@ -90,9 +92,14 @@ public:
     // Owner decisions on a blank record (first provisioning). Never automatic.
     // The slot's current image is the named package (by digest) and its data is that app's.
     Status adopt(const char *app);
-    // Disables the slot's image and frees the slot and its data (no owner). Allowed on a blank
-    // record, with nothing pending, or once an operation is past its barrier (Writing,
-    // Enabling): the outgoing data is then already saved.
+    // Disables the slot's image and frees the slot. Allowed on a blank record, with nothing
+    // pending, or once an operation is past its barrier (Writing, Enabling). Data the record
+    // names an owner for keeps that owner: it can be the owner's only copy of its newest state (a
+    // Keep switch never captures it, a target that ran wrote its own, a save of this boot hasn't
+    // passed the barrier), so only a later switch overwrites it, after capturing it under the
+    // barrier. Data in flux (a Fresh or Restore target being written) has no owner yet and is
+    // freed; the outgoing data then already has a copy past the barrier. On a blank record the
+    // data is freed too: no owner was ever recorded.
     Status discard();
 
     // A verified copy of the data owner's live data; `gen` receives its generation.
@@ -109,7 +116,9 @@ public:
     // outgoing image (from its package if it was disabled) and clears the operation.
     Status abort();
     // Writing phase only, when the pinned generation can't be used: the owner accepts its loss
-    // and chooses a deliberate fresh start or another verified generation.
+    // and chooses a deliberate fresh start or another verified generation. Refused for a Keep
+    // switch (DataNotSaved): its data is the app's live data, never captured, and would be lost;
+    // freeing the slot keeps it, and a later switch captures it first.
     Status recover(Choice choice, uint32_t gen);
     // What a prune of `app` would remove, removing nothing: verified generations beyond the
     // newest `keep`, never the one holding its latest kept state, and the files of failed

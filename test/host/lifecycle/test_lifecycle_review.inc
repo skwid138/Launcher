@@ -955,4 +955,7 @@ static void test_a_full_mark_table_keeps_the_targets_mark_through_an_abort() {
         T(test_a_header_with_bits_the_package_lacks_is_not_the_recorded_app),                                \
         T(test_captured_disables_the_outgoing_image_before_anything_else),                                   \
         T(test_data_changed_before_enabling_is_written_again),                                               \
-        T(test_a_full_mark_table_keeps_the_targets_mark_through_an_abort),
+        T(test_a_full_mark_table_keeps_the_targets_mark_through_an_abort), LC_SAFETY_TESTS
+
+// Data ownership and recovery invariants, and removing old copies refused.
+#include "test_lifecycle_safety.inc"

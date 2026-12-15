@@ -42,7 +42,8 @@ std::vector<PendingAction> pendingActions(const Record &r, bool cardPresent) {
     out.push_back(PendingAction::Resume);
     const bool early = r.op.phase == Phase::Leaving || r.op.phase == Phase::Captured;
     if (early) out.push_back(PendingAction::Abort);
-    if (r.op.phase == Phase::Writing && cardPresent) {
+    // A Keep switch's data was never captured: it is the app's only copy (the engine refuses too).
+    if (r.op.phase == Phase::Writing && cardPresent && r.op.choice != Choice::Keep) {
         out.push_back(PendingAction::OtherCopy);
         out.push_back(PendingAction::Fresh);
     }
