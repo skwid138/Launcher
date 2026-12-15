@@ -35,9 +35,11 @@ struct Manifest {
     // writes or erases flash outside the data partition; selfUpdate: it changes an app image or the
     // boot selection. They do not describe the platform runtime's own writes (Arduino-ESP32: NVS
     // initialisation, its erase of the whole NVS partition on NO_FREE_PAGES or NEW_VERSION_FOUND,
-    // the rollback mark-valid, a core dump on a panic). Those are admitted only one by one, as the
-    // host-side admission declaration's rules list them for a pinned runtime, never as a general
-    // NVS or flash exemption; the device can check neither, only the claims.
+    // the rollback mark-valid, a core dump on a panic). The policy admits those only one by one, as
+    // listed on the host side for a pinned runtime the guest is built on, never as a general NVS or
+    // flash exemption, and nothing unknown. That is a rule for whoever writes and reviews a guest's
+    // admission declaration, not a check: this code reads only the four claims, and the host tool
+    // checks only that a declaration states its basis.
     bool fsOnly;
     bool nvsState;
     bool rawFlash;
